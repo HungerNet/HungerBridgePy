@@ -132,7 +132,7 @@ class BridgeClient:
     # -- server metadata ------------------------------------------------------------
 
     def getServerMeta(self) -> dict:
-        """``platform`` (paper/folia/fabric), ``minecraft_version``, ``bridge_version``, ``port``, ``protocol_version``."""
+        """``platform`` (paper/folia/fabric/neoforge), ``minecraft_version``, ``bridge_version``, ``port``, ``protocol_version``."""
         resp = self._get("server/meta")
         return {key: resp.get(key) for key in ("platform", "minecraft_version", "bridge_version", "port", "protocol_version")}
 
