@@ -1,7 +1,7 @@
 # HungerBridgePy
 
 Python client for [HungerBridge](https://modrinth.com/project/hungerbridge), the HTTP bridge
-plugin/mod for **Paper, Purpur, Folia and Fabric** Minecraft servers (1.21.11, 26.1.2, 26.2,
+plugin/mod for **Paper, Purpur, Folia, Fabric and NeoForge** Minecraft servers (1.21.11, 26.1.2, 26.2,
 26.3). HungerBridgePy 2 speaks protocol v2 (HungerBridge 5.x).
 
 ```bash

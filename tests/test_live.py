@@ -5,12 +5,12 @@ Skipped unless one of these is set:
 * ``HB_PICKUP_URL`` – a fresh ``/pickup/<id>?passkey=...`` URL (redeemed once), or
 * ``HB_URL``, ``HB_TOKEN_ID`` and ``HB_TOKEN_SECRET``.
 
-Optional: ``HB_EXPECT_PLATFORM`` (paper|folia|fabric|standalone), ``HB_EXPECT_MC`` (e.g. 26.3),
+Optional: ``HB_EXPECT_PLATFORM`` (paper|folia|fabric|neoforge|standalone), ``HB_EXPECT_MC`` (e.g. 26.3),
 ``HB_ALLOW_STOP=1`` to also exercise ``/server/stop`` as the very last test.
 
 Run with ``pytest -m live tests/test_live.py``. The same suite runs against
 ``./gradlew :common:standaloneBridge`` and, in HungerBridge's CI, against real Paper, Purpur,
-Folia and Fabric servers.
+Folia, Fabric and NeoForge servers.
 """
 
 from __future__ import annotations
@@ -94,7 +94,7 @@ def test_ping_and_clock(client):
 
 def test_meta_and_protocol(client):
     meta = client.getServerMeta()
-    assert meta["platform"] in {"paper", "folia", "fabric", "standalone"}
+    assert meta["platform"] in {"paper", "folia", "fabric", "neoforge", "standalone"}
     assert meta["minecraft_version"] and meta["minecraft_version"] != "unknown"
     assert meta["bridge_version"] and meta["bridge_version"] != "unknown"
     assert meta["protocol_version"] == PROTOCOL_VERSION

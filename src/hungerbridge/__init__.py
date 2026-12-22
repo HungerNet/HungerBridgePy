@@ -1,4 +1,4 @@
-"""Python client for HungerBridge, the HTTP bridge inside Paper, Purpur, Folia and Fabric servers."""
+"""Python client for HungerBridge, the HTTP bridge inside Paper, Purpur, Folia, Fabric and NeoForge servers."""
 
 from __future__ import annotations
 
