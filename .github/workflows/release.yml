@@ -5,6 +5,8 @@ on:
     branches:
       - main
 
+concurrency: release
+
 permissions:
   contents: write
   id-token: write
@@ -16,17 +18,10 @@ jobs:
   release:
     needs: tests
     runs-on: ubuntu-latest
-    if: ${{ !contains(github.event.head_commit.message, 'Merge pull request') }}
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-
-      - name: Install yq
-        run: |
-          curl -sL https://github.com/mikefarah/yq/releases/latest/download/yq_linux_amd64 \
-            -o /usr/local/bin/yq
-          chmod +x /usr/local/bin/yq
 
       - name: Parse version.yaml
         run: |
@@ -35,6 +30,19 @@ jobs:
           echo "DESC<<EOF" >> $GITHUB_ENV
           yq '.description' version.yaml >> $GITHUB_ENV
           echo "EOF" >> $GITHUB_ENV
+
+      - name: Skip versions that are already published
+        if: ${{ env.RUN == 'true' }}
+        run: |
+          tag="$(git ls-remote --tags origin "refs/tags/$VERSION")"
+          if [ -n "$tag" ]; then
+            echo "RUN=false" >> $GITHUB_ENV
+            echo "$VERSION is already published -> skipping release."
+            git fetch -q --depth 1 origin "refs/tags/$VERSION:refs/tags/$VERSION"
+            if ! git diff --quiet "$VERSION" HEAD -- src pyproject.toml; then
+              echo "::warning file=version.yaml::The code changed since $VERSION was published. Raise the version in version.yaml to release it."
+            fi
+          fi
 
       - name: Stop if run=false
         if: ${{ env.RUN == 'false' }}
@@ -80,6 +88,14 @@ jobs:
           rm -rf dist
           python -m build
 
+      # Comes first, so that a failed run can be repeated: the release marks a version as published.
+      - name: Publish to PyPI
+        if: ${{ env.RUN == 'true' }}
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist/
+          skip-existing: true
+
       - name: Create GitHub Release
         if: ${{ env.RUN == 'true' }}
         uses: softprops/action-gh-release@v2
@@ -90,10 +106,3 @@ jobs:
           files: |
             dist/*.whl
             dist/*.tar.gz
-
-      - name: Publish to PyPI
-        if: ${{ env.RUN == 'true' }}
-        uses: pypa/gh-action-pypi-publish@release/v1
-        with:
-          packages-dir: dist/
-          skip-existing: true
