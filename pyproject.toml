@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=69", "wheel"]
+requires = ["setuptools>=77", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -11,7 +11,8 @@ version = "0.0.0"  # injected from version.yaml by .github/workflows/release.yml
 description = "Python client for HungerBridge, the HTTP bridge inside Paper, Purpur, Folia and Fabric Minecraft servers (protocol v2)"
 readme = "README.md"
 requires-python = ">=3.9"
-license = { text = "MIT" }
+license = "GPL-3.0-only"
+license-files = ["LICENSE"]
 authors = [{ name = "iFamished" }]
 keywords = ["minecraft", "paper", "purpur", "folia", "fabric", "modrinth", "automation", "server-management", "hungernet"]
 dependencies = ["requests>=2.28"]
@@ -23,7 +24,6 @@ classifiers = [
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
     "Programming Language :: Python :: 3.14",
-    "License :: OSI Approved :: MIT License",
     "Operating System :: OS Independent",
     "Development Status :: 4 - Beta",
     "Intended Audience :: Developers",
