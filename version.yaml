@@ -1,5 +1,8 @@
 run: true
-version: '2-dev.3'
+version: '2-dev.4'
 description: |
-  - The history of the log stream (`streamLogs(history=...)`, `connect(history=...)`) is requested with signature version 2, which also covers the query string. HungerBridge 5-alpha.8 and newer require it
-  - `history` needs HungerBridge 5-alpha.7 or newer; everything else works with every HungerBridge 5 version
+  - Game events: `streamEvents()` and `openEventStream()` tell you about joins, leaves, chat, deaths, advancements, low TPS and what tokens do
+  - Players: `getPlayerInfo()`, `messagePlayer()`, `kickPlayer()`, `banPlayer()`, `pardonPlayer()`, `getWhitelist()`, `whitelistAdd()`, `whitelistRemove()` and `setWhitelist()`, with the new error `HungerBridgePlayerNotFound`
+  - `getStatus()` returns TPS, tick time, players and memory in one request
+  - `getTokenInfo()` also returns the limits of the token's policy
+  - The new methods need HungerBridge 5-alpha.10 or newer; everything else works with every HungerBridge 5 version
