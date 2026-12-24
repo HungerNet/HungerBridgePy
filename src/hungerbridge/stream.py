@@ -44,7 +44,7 @@ from .exceptions import (
     HungerBridgeNotFound,
     HungerBridgeProtocolError,
 )
-from .transport import checkProtocol, errorFor, queryString
+from .transport import MAX_RETRY_AFTER, checkProtocol, errorFor, queryString
 
 __all__ = ["LogEvent", "GameEvent", "Stream", "EventStream", "SseEvent", "parseSse", "splitLines", "historyParam"]
 
@@ -348,7 +348,7 @@ class Stream:
                 wait = backoff * random.uniform(0.8, 1.2)
                 retry_after = getattr(self.last_error, "retry_after", None)
                 if isinstance(retry_after, int):
-                    wait = max(wait, float(retry_after))
+                    wait = max(wait, float(min(retry_after, MAX_RETRY_AFTER)))
                 log.info("HungerBridge %s reconnecting in %.1fs (%s)", self.description, wait, self.last_error or "server closed the stream")
                 stop.wait(wait)
         finally:
@@ -378,7 +378,7 @@ class Stream:
         try:
             try:
                 response = session.get(f"{self.url}?{query}" if query else self.url, headers=headers, stream=True,
-                                       timeout=(self.connect_timeout, READ_TIMEOUT))
+                                       timeout=(self.connect_timeout, READ_TIMEOUT), allow_redirects=False)
             except requests.exceptions.RequestException as exc:
                 raise HungerBridgeConnectionError(f"Cannot open the HungerBridge {self.description} at {self.url}: {exc}") from exc
             self._response = response

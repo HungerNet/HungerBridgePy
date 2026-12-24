@@ -1,5 +1,10 @@
 name: Versioned Release
 
+# Only the publish job may write (releases) and get a token for PyPI. It neither installs nor runs
+# anything but the action that uploads to PyPI.
+permissions:
+  contents: read
+
 on:
   push:
     branches:
@@ -7,102 +12,100 @@ on:
 
 concurrency: release
 
-permissions:
-  contents: write
-  id-token: write
-
 jobs:
   tests:
     uses: ./.github/workflows/tests.yml
 
-  release:
+  build:
+    name: Build the package
     needs: tests
     runs-on: ubuntu-latest
+    outputs:
+      run: ${{ steps.version.outputs.run }}
+      version: ${{ steps.version.outputs.version }}
 
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
-      - name: Parse version.yaml
+      - name: Read version.yaml, and skip versions that are already published
+        id: version
         run: |
-          echo "RUN=$(yq '.run' version.yaml)" >> $GITHUB_ENV
-          echo "VERSION=$(yq '.version' version.yaml)" >> $GITHUB_ENV
-          echo "DESC<<EOF" >> $GITHUB_ENV
-          yq '.description' version.yaml >> $GITHUB_ENV
-          echo "EOF" >> $GITHUB_ENV
-
-      - name: Skip versions that are already published
-        if: ${{ env.RUN == 'true' }}
-        run: |
-          tag="$(git ls-remote --tags origin "refs/tags/$VERSION")"
-          if [ -n "$tag" ]; then
-            echo "RUN=false" >> $GITHUB_ENV
+          RUN="$(yq '.run' version.yaml)"
+          VERSION="$(yq '.version' version.yaml)"
+          # The version becomes part of file names, a tag and step outputs.
+          [[ "$VERSION" =~ ^[0-9A-Za-z][0-9A-Za-z.+-]*$ ]]
+          if [ "$RUN" != true ]; then
+            echo "run=$RUN -> skipping release."
+          elif [ -n "$(git ls-remote --tags origin "refs/tags/$VERSION")" ]; then
+            RUN=false
             echo "$VERSION is already published -> skipping release."
             git fetch -q --depth 1 origin "refs/tags/$VERSION:refs/tags/$VERSION"
             if ! git diff --quiet "$VERSION" HEAD -- src pyproject.toml; then
               echo "::warning file=version.yaml::The code changed since $VERSION was published. Raise the version in version.yaml to release it."
             fi
           fi
+          echo "run=$RUN" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
-      - name: Stop if run=false
-        if: ${{ env.RUN == 'false' }}
-        run: echo "run=false -> skipping release."
-
-      - name: Set up Python
-        if: ${{ env.RUN == 'true' }}
-        uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        if: steps.version.outputs.run == 'true'
         with:
           python-version: '3.11'
-          cache: 'pip'
 
-      - name: Install Python deps
-        if: ${{ env.RUN == 'true' }}
+      - name: Inject the version into pyproject.toml
+        if: steps.version.outputs.run == 'true'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
-          python -m pip install --upgrade pip
-          pip install build tomli tomli_w pytest requests
+          sed -i "s/^version = \"0\.0\.0\"/version = \"$VERSION\"/" pyproject.toml
+          grep -F "version = \"$VERSION\"" pyproject.toml
 
-      - name: Run tests
-        if: ${{ env.RUN == 'true' }}
-        run: PYTHONPATH=src pytest -q
-
-      - name: Inject version into pyproject.toml
-        if: ${{ env.RUN == 'true' }}
+      - name: Build the package
+        if: steps.version.outputs.run == 'true'
         run: |
-          python - <<'EOF'
-          import tomli, tomli_w, os
-
-          version = os.environ["VERSION"]
-
-          with open("pyproject.toml", "rb") as f:
-              d = tomli.load(f)
-
-          d["project"]["version"] = version
-
-          with open("pyproject.toml", "wb") as f:
-              f.write(tomli_w.dumps(d).encode())
-          EOF
-
-      - name: Build package
-        if: ${{ env.RUN == 'true' }}
-        run: |
-          rm -rf dist
+          pip install build
           python -m build
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: steps.version.outputs.run == 'true'
+        with:
+          name: package
+          path: dist/
+          if-no-files-found: error
+
+  publish:
+    name: Publish
+    needs: build
+    if: needs.build.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: package
+          path: dist/
 
       # Comes first, so that a failed run can be repeated: the release marks a version as published.
       - name: Publish to PyPI
-        if: ${{ env.RUN == 'true' }}
-        uses: pypa/gh-action-pypi-publish@release/v1
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
         with:
           packages-dir: dist/
           skip-existing: true
 
+      # The gh command of the runner instead of a third-party action: this job can publish to PyPI.
       - name: Create GitHub Release
-        if: ${{ env.RUN == 'true' }}
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ env.VERSION }}
-          name: ${{ env.VERSION }}
-          body: ${{ env.DESC }}
-          files: |
-            dist/*.whl
-            dist/*.tar.gz
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          gh release create "$VERSION" dist/*.whl dist/*.tar.gz --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "$VERSION" --notes "$(yq '.description' version.yaml)"

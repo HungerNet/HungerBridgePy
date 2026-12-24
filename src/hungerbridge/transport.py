@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import logging
+import math
 import threading
 import time
 from typing import Any, Callable, Dict, Optional, Tuple, Union
-from urllib.parse import quote, urlencode
+from urllib.parse import quote, urlencode, urljoin, urlsplit
 
 import requests
 
@@ -33,6 +34,10 @@ Timeout = Union[float, Tuple[float, float]]
 #: (connect, read) seconds. ``/server/run`` waits up to 5 s for the game thread.
 DEFAULT_TIMEOUT: Tuple[float, float] = (5.0, 30.0)
 
+#: The longest ``Retry-After`` that is waited for. HungerBridge asks for a second or two; another
+#: server on the way could ask for any time.
+MAX_RETRY_AFTER = 60
+
 BASE_HEADERS = {"Content-Type": "application/json", "Accept": "application/json"}
 
 _STATUS_ERRORS = {
@@ -51,9 +56,10 @@ def parseRetryAfter(value: Optional[str]) -> Union[int, str, None]:
     if not value:
         return None
     try:
-        return int(float(value))
+        seconds = float(value)
     except ValueError:
         return value  # HTTP-date form; surfaced verbatim
+    return int(seconds) if 0 <= seconds < math.inf else None
 
 
 def _jsonOrNone(response: requests.Response) -> Any:
@@ -81,7 +87,19 @@ def errorFor(response: requests.Response) -> HungerBridgeError:
 
 
 def checkProtocol(response: requests.Response) -> None:
-    """Raise :class:`HungerBridgeProtocolError` unless the server speaks :data:`PROTOCOL_VERSION`."""
+    """Raise :class:`HungerBridgeProtocolError` unless the server speaks :data:`PROTOCOL_VERSION`.
+
+    HungerBridge never redirects, but a proxy in front of it can. No request follows a redirect
+    (``allow_redirects=False``): its signature or passkey would go to whatever address it names.
+    """
+    if response.is_redirect:
+        target = urlsplit(urljoin(response.url, response.headers["Location"]))
+        raise HungerBridgeProtocolError(
+            f"The server answered with a redirect to {target.scheme}://{target.netloc}{target.path}, which is not "
+            f"followed. If HungerBridge is there, use that address.",
+            status=response.status_code,
+            code="redirect",
+        )
     raw = response.headers.get(PROTOCOL_HEADER)
     try:
         version = int(str(raw).split(".", 1)[0]) if raw is not None else None
@@ -147,8 +165,9 @@ class Transport:
         """Send a signed request and return the decoded JSON body.
 
         HTTP 429 is retried up to ``max_retries`` times, waiting
-        ``max(retry_backoff * attempt, Retry-After)``; every attempt is signed afresh (the
-        server rate-limits before verifying, so a throttled request has no side effect).
+        ``max(retry_backoff * attempt, Retry-After)``, but not if the server asks for more than
+        :data:`MAX_RETRY_AFTER` seconds. Every attempt is signed afresh (a throttled request
+        was not carried out).
         """
         full_path = "/" + path.lstrip("/")
         query = queryString(params)
@@ -158,22 +177,22 @@ class Transport:
             self._throttle()
             headers = self.authHeaders(method, full_path, payload if body is not None else None, query)
             try:
-                response = self.session.request(method, url, headers=headers, data=body, timeout=self.timeout)
+                response = self.session.request(method, url, headers=headers, data=body, timeout=self.timeout, allow_redirects=False)
             except requests.exceptions.Timeout as exc:
                 raise HungerBridgeConnectionError(f"HungerBridge did not answer in time: {method} {full_path}") from exc
             except requests.exceptions.RequestException as exc:
                 raise HungerBridgeConnectionError(f"Cannot reach HungerBridge at {self.base_url}: {exc}") from exc
             checkProtocol(response)
-            if response.status_code == 429 and attempt < self.max_retries:
-                retry_after = parseRetryAfter(response.headers.get("Retry-After"))
-                delay = self.retry_backoff * (attempt + 1)
-                if isinstance(retry_after, int):
-                    delay = max(delay, float(retry_after))
+            if not response.ok:
+                error = errorFor(response)
+                retry_after = getattr(error, "retry_after", None)
+                seconds = float(retry_after) if isinstance(retry_after, int) else 0.0
+                if response.status_code != 429 or attempt >= self.max_retries or seconds > MAX_RETRY_AFTER:
+                    raise error
+                delay = max(self.retry_backoff * (attempt + 1), seconds)
                 log.debug("HungerBridge rate limit on %s %s; retrying in %.1fs", method, full_path, delay)
                 self._sleep(delay)
                 continue
-            if not response.ok:
-                raise errorFor(response)
             data = _jsonOrNone(response)
             if not isinstance(data, dict):
                 raise HungerBridgeProtocolError(f"HungerBridge sent a non-JSON body for {method} {full_path}", status=response.status_code)

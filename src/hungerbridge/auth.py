@@ -8,7 +8,7 @@ A request with a query string is signed with version 2 (``X-Auth-Version: 2``), 
 line ``canonical_query`` after the path. The server refuses a query string that is not signed.
 
 The key is the 32-byte per-token secret handed out once by the server's
-``/pickup/<id>?passkey=...`` endpoint, as 64 hex characters (``token_secret``).
+``/pickup/<id>`` endpoint, as 64 hex characters (``token_secret``).
 """
 
 from __future__ import annotations

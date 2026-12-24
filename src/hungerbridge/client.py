@@ -12,7 +12,7 @@ from urllib.parse import parse_qs, urlparse
 import requests
 
 from .auth import Credentials
-from .exceptions import HungerBridgeProtocolError
+from .exceptions import HungerBridgeConnectionError, HungerBridgeProtocolError
 from .stream import EventStream, GameEvent, LogEvent, Stream
 from .transport import DEFAULT_TIMEOUT, Timeout, Transport, checkProtocol, errorFor
 from .units import convertBytes
@@ -27,20 +27,19 @@ _MEMORY_FIELDS = ("heap_used", "heap_committed", "heap_max", "nonheap_used", "no
 def redeemPickup(pickup_url: str, *, timeout: Timeout = DEFAULT_TIMEOUT) -> Credentials:
     """Redeem the single-use pickup printed by ``/hb token create`` and return the token.
 
-    ``pickup_url`` is the full URL, ``http://host:1913/pickup/<id>?passkey=<hex>``.
+    ``pickup_url`` is the full URL, ``http://host:1913/pickup/<id>?passkey=<hex>``. The passkey is
+    sent as a header, so that it is not in the access log of a proxy, and is never part of an error.
     """
     parsed = urlparse(pickup_url)
-    pickup_id = parsed.path.rstrip("/").rpartition("/pickup/")[2]
-    passkey = (parse_qs(parsed.query).get("passkey") or [None])[0]
-    if not parsed.scheme or not pickup_id or not passkey:
-        raise ValueError(f"Expected http(s)://host:port/pickup/<id>?passkey=<hex>, got {pickup_url!r}")
-    try:
-        response = requests.get(f"{parsed.scheme}://{parsed.netloc}/pickup/{pickup_id}", params={"passkey": passkey}, timeout=timeout)
-    except requests.exceptions.RequestException as exc:
-        from .exceptions import HungerBridgeConnectionError
-
-        raise HungerBridgeConnectionError(f"Cannot reach HungerBridge at {parsed.netloc}: {exc}") from exc
-    checkProtocol(response)
+    _, is_pickup, pickup_id = parsed.path.rstrip("/").rpartition("/pickup/")
+    passkey = (parse_qs(parsed.query).get("passkey") or [""])[0]
+    if not (parsed.scheme and is_pickup and pickup_id and passkey.isascii() and passkey.isalnum()):
+        raise ValueError("Expected a pickup URL like http://host:1913/pickup/<id>?passkey=<hex>")
+    url = f"{parsed.scheme}://{parsed.netloc}/pickup/{pickup_id}"
+    response = _requestPickup(url, passkey, timeout, headers={"X-Pickup-Passkey": passkey})
+    if response.status_code == 401 and errorFor(response).reason == "missing_credentials":
+        # HungerBridge before 5-alpha.7 only looks at the query
+        response = _requestPickup(url, passkey, timeout, params={"passkey": passkey})
     if not response.ok:
         raise errorFor(response)
     data = response.json()
@@ -48,6 +47,17 @@ def redeemPickup(pickup_url: str, *, timeout: Timeout = DEFAULT_TIMEOUT) -> Cred
         return Credentials(token_id=data["token_id"], token_secret=data["token_secret"])
     except (KeyError, TypeError, ValueError) as exc:
         raise HungerBridgeProtocolError("The pickup response did not contain a valid token") from exc
+
+
+def _requestPickup(url: str, passkey: str, timeout: Timeout, **options: Any) -> requests.Response:
+    try:
+        response = requests.get(url, timeout=timeout, allow_redirects=False, **options)
+    except requests.exceptions.RequestException as exc:
+        # requests writes the whole URL into its errors, so the original is not chained either.
+        text = str(exc).replace(passkey, "...")
+        raise HungerBridgeConnectionError(f"Cannot reach HungerBridge at {url}: {text}") from None
+    checkProtocol(response)
+    return response
 
 
 class BridgeClient:

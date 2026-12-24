@@ -40,7 +40,7 @@ client.runCommand("list")
 └─ Transport.request("POST", "/server/run", {"command": "list", "show_console": false})
    ├─ canonicalBody()      {"command":"list","show_console":false}     this exact text is signed and sent
    ├─ buildAuthHeaders()   X-Auth-Id, X-Auth-Timestamp, X-Auth-Nonce, X-Auth-Signature
-   ├─ checkProtocol()      X-HungerBridge-Protocol must be 2, else HungerBridgeProtocolError
+   ├─ checkProtocol()      no redirect, and X-HungerBridge-Protocol must be 2, else HungerBridgeProtocolError
    ├─ 429                  wait, sign again, repeat
    └─ errorFor()           other errors become typed exceptions
 ```

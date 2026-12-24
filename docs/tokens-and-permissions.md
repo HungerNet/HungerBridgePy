@@ -16,7 +16,8 @@ credentials = redeemPickup(pickup_url)                         # or only the tok
 ```
 
 Both raise `ValueError` for something that isn't a full pickup URL, and `HungerBridgeNotFound` if the
-pickup was used or has expired.
+pickup was used or has expired. The passkey is sent as a header, so it isn't in the access log of a proxy, and it is
+in no error message (HungerBridge before 5-alpha.7 still needs it in the URL).
 
 ## Store the token
 
@@ -86,6 +87,7 @@ policies:
 > **`server.run` is full control of the server.** It can run `op` and `stop`, whatever else the policy
 > says. Give it only to programs that need it. `server.*` includes neither `server.run` nor
 > `server.stop` (HungerBridge 5-alpha.8 and newer), and `players.*` only reads; list the others by name.
+> What it reads includes where a player is (`players.info`), and `events.*` includes the chat.
 
 A policy can also limit its tokens (HungerBridge 5-alpha.10 and newer):
 

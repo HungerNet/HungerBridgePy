@@ -12,7 +12,7 @@ Everything that goes wrong with a server is a `HungerBridgeError`:
 | `HungerBridgeForbidden` | 403, the policy lacks a permission, your address isn't allowed (`reason` `ip_not_allowed`, `ip_not_allowed_for_token`), or the command isn't (`command_not_allowed`) | no |
 | `HungerBridgeNotFound` | 404, a used or expired pickup, no such release | no |
 | `HungerBridgePlayerNotFound` | 404, a kind of `HungerBridgeNotFound`: the server doesn't know the player, or they are offline (`code`) | no |
-| `HungerBridgeProtocolError` | the server isn't HungerBridge 5.x, or sent something invalid | no |
+| `HungerBridgeProtocolError` | the server isn't HungerBridge 5.x, redirects to another address (`code` `redirect`), or sent something invalid | no |
 | `HungerBridgeError` | everything else, see `status` and `code` | depends |
 
 Invalid arguments (a secret that isn't 64 hex characters, an unknown TPS window or memory unit) are a
@@ -55,7 +55,8 @@ Reasons of `HungerBridgeAuthError`:
 ## Retries
 
 Only HTTP 429 is retried automatically, up to `max_retries` times. The server refuses such a request before
-it does anything, so repeating it is always safe.
+it does anything, so repeating it is always safe. If the server asks to wait for more than a minute, you get the
+error at once.
 
 A lost connection is **not** retried, because the library can't know whether your command ran. Repeat reads
 as you like; think first before you repeat `runCommand()`. Log streams are the exception, they
@@ -91,6 +92,9 @@ The library uses [requests](https://requests.readthedocs.io), so its environment
 
 A `session=` that you pass is used for normal requests only. Pickups and log streams open their own
 connections and don't see its settings, so prefer the environment variables.
+
+Redirects are not followed, because the signed request would go to an address that you didn't choose. If a proxy
+in front of HungerBridge redirects from `http://` to `https://`, use the `https://` address.
 
 ## Logging
 

@@ -226,6 +226,37 @@ def test_reconnect_honours_retry_after_on_429(fake_server):
     s.disconnect()
 
 
+def test_a_long_retry_after_does_not_end_the_stream(fake_server, monkeypatch):
+    # Regression: it was waited for however long it was, and 1e30 seconds ended the thread with an OverflowError.
+    monkeypatch.setattr("hungerbridge.stream.MAX_RETRY_AFTER", 0.3)
+
+    def script(h, rec, idx):
+        if idx == 0:
+            h.send_json(429, {"ok": False, "error": "rate_limited"}, {"Retry-After": "1e30"})
+            return
+        h.start_chunked()
+        h.chunk(sse_ready(0) + sse_event(1, "after-429"))
+        time.sleep(0.5)
+        h.end_chunked()
+
+    sse_route(fake_server, script)
+    live = []
+    s = Stream(fake_server.url, dict, on_event=live.append)
+    s.connect(reconnect=True, reconnect_delay=0.05)
+    assert wait_for(lambda: messages(live) == ["after-429"])
+    s.disconnect()
+
+
+def test_a_redirect_ends_the_stream(fake_server):
+    fake_server.json_route("GET", "/server/stream", {}, status=302, headers={"Location": "/elsewhere"}, protocol=None)
+    closed = []
+    s = Stream(fake_server.url, dict, on_close=closed.append)
+    s.connect(reconnect=True, reconnect_delay=0.05)
+    assert wait_for(lambda: closed)
+    assert isinstance(closed[0], HungerBridgeProtocolError) and closed[0].code == "redirect"
+    assert len(fake_server.requests) == 1
+
+
 @pytest.mark.parametrize("status, exc", [(401, HungerBridgeAuthError), (403, HungerBridgeForbidden)])
 def test_permanent_errors_end_the_stream(fake_server, status, exc):
     fake_server.json_route("GET", "/server/stream", {"ok": False, "error": "x", "reason": "token_revoked"}, status=status)

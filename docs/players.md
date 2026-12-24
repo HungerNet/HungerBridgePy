@@ -12,8 +12,9 @@ client.messagePlayer("Steve", "The server restarts in 5 minutes")
 client.kickPlayer("Steve", "Restarting")
 ```
 
-A player is a name, in any case, or a UUID. `messagePlayer()` and `kickPlayer()` need a player who is online. For anyone
-else the fields of `getPlayerInfo()` from `gamemode` on are `None`.
+A player is a name, in any case, or a UUID. On a server in offline mode, `Steve` and `steve` can be two players: then the
+exact name counts (HungerBridge 5-alpha.11 and newer). `messagePlayer()` and `kickPlayer()` need a player who is online.
+For anyone else the fields of `getPlayerInfo()` from `gamemode` on are `None`.
 
 ## Bans
 
@@ -38,7 +39,7 @@ client.setWhitelist(True)        # on or off
 ```
 
 If `enforce-whitelist` is on in `server.properties`, removing a player and turning the whitelist on disconnect
-everyone online who isn't on it.
+everyone online who isn't on it, on Paper except operators.
 
 ## Players the server doesn't know
 
@@ -72,5 +73,7 @@ Paper keeps only the UUID of such a player on its whitelist: `name` is `None` th
 | `getWhitelist()` | `enabled`, `players` | `players.whitelist` |
 | `whitelistAdd(player, *, uuid=None)`, `whitelistRemove(player)`, `setWhitelist(enabled)` | `True` if it changed something | `players.whitelist` |
 
-`message` and `reason` are plain text of at most 256 characters, so text from other people is safe in them. The policy
-must list the permissions that change something by name: `players.*` doesn't include them.
+`message` and `reason` are plain text of at most 256 characters, so text from other people can't run commands in them. But
+the server writes the reason of a kick to its console: a newline in it can add a line there that looks like others.
+
+The policy must list the permissions that change something by name: `players.*` doesn't include them.

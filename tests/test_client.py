@@ -1,5 +1,7 @@
 import importlib
 import json
+import socket
+import traceback
 from datetime import timedelta
 
 import pytest
@@ -146,24 +148,48 @@ def test_stop_server(client, fake_server):
 
 
 def test_redeem_pickup(fake_server):
-    def handler(h, rec):
-        assert "passkey=pk" in rec.path
-        h.send_json(200, {"ok": True, "token_id": "new", "token_secret": SECRET})
-
-    fake_server.route("GET", "/pickup/abc", handler)
+    fake_server.json_route("GET", "/pickup/abc", {"ok": True, "token_id": "new", "token_secret": SECRET})
     assert redeemPickup(f"{fake_server.url}/pickup/abc?passkey=pk") == Credentials(token_id="new", token_secret=SECRET)
     client = BridgeClient.fromPickup(f"{fake_server.url}/pickup/abc?passkey=pk", max_retries=0)
     assert client.credentials.token_id == "new" and client.base == fake_server.url
+    # not in the URL, which proxies write to their access logs
+    assert [(r.path, r.headers["X-Pickup-Passkey"]) for r in fake_server.requests] == [("/pickup/abc", "pk")] * 2
+
+
+def test_redeem_pickup_of_a_server_that_only_knows_the_query(fake_server):
+    def handler(h, rec):
+        if "passkey=pk" in rec.path:
+            h.send_json(200, {"ok": True, "token_id": "new", "token_secret": SECRET})
+        else:
+            h.send_json(401, {"ok": False, "error": "unauthorized", "reason": "missing_credentials"})
+
+    fake_server.route("GET", "/pickup/abc", handler)
+    assert redeemPickup(f"{fake_server.url}/pickup/abc?passkey=pk").token_id == "new"
 
 
 def test_redeem_pickup_errors(fake_server):
     with pytest.raises(HungerBridgeNotFound):
         redeemPickup(f"{fake_server.url}/pickup/missing?passkey=pk")
-    with pytest.raises(ValueError):
-        redeemPickup(f"{fake_server.url}/pickup/x")
+    for incomplete in ("/pickup/x", "/pickup/?passkey=pk", "/pickup/x?passkey=", "/pickup/x?passkey=p%0Ak", "/pickup/x?passkey=%C3%BC"):
+        with pytest.raises(ValueError):
+            redeemPickup(fake_server.url + incomplete)
     fake_server.json_route("GET", "/pickup/old", {"ok": True, "token_id": "a", "token_secret": SECRET}, protocol="1")
     with pytest.raises(HungerBridgeProtocolError):
         redeemPickup(f"{fake_server.url}/pickup/old?passkey=pk")
+
+
+def test_the_passkey_is_in_no_error(fake_server):
+    # It can still be redeemed after most of them, and errors end up in logs and bug reports.
+    passkey = "5ec2e7" * 8
+    old = {"ok": False, "error": "unauthorized", "reason": "missing_credentials"}
+    fake_server.route("GET", "/pickup/redirect", lambda h, r: h.send_json(302, {}, {"Location": f"http://192.0.2.1{r.path}?passkey={passkey}"}))
+    fake_server.route("GET", "/pickup/hangs-up", lambda h, r: h.send_json(401, old) if "?" not in r.path else h.connection.shutdown(socket.SHUT_RDWR))
+    for url in (f"{fake_server.url}/x?passkey={passkey}", f"http://127.0.0.1:9/pickup/x?passkey={passkey}",
+                f"{fake_server.url}/pickup/redirect?passkey={passkey}", f"{fake_server.url}/pickup/hangs-up?passkey={passkey}"):
+        with pytest.raises((HungerBridgeError, ValueError)) as info:
+            redeemPickup(url)
+        assert passkey not in "".join(traceback.format_exception(info.type, info.value, info.tb)), url
+    assert [r.path.partition("?")[0] for r in fake_server.requests] == ["/pickup/redirect", "/pickup/hangs-up", "/pickup/hangs-up"]
 
 
 def test_status(client, fake_server):

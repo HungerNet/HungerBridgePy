@@ -12,7 +12,7 @@ from hungerbridge.exceptions import (
     HungerBridgeProtocolError,
     HungerBridgeRateLimit,
 )
-from hungerbridge.transport import Transport
+from hungerbridge.transport import Transport, parseRetryAfter
 
 SECRET = "11" * 32
 
@@ -68,6 +68,34 @@ def test_rate_limit_raises_after_retries(fake_server):
     with pytest.raises(HungerBridgeRateLimit) as info:
         t.get("ping")
     assert info.value.retry_after == 7 and info.value.status == 429 and sleeps == [7.0]
+
+
+def test_a_long_retry_after_is_not_waited_for(fake_server):
+    fake_server.json_route("GET", "/ping", {"ok": False, "error": "rate_limited"}, status=429, headers={"Retry-After": "61"})
+    t, sleeps = make(fake_server)
+    with pytest.raises(HungerBridgeRateLimit) as info:
+        t.get("ping")
+    assert info.value.retry_after == 61 and sleeps == [] and len(fake_server.requests) == 1
+
+
+@pytest.mark.parametrize("value, seconds", [
+    (None, None), ("", None), ("0", 0), ("2.9", 2), ("-5", None), ("nan", None), ("inf", None), ("1e400", None), ("1e30", int(1e30)),
+    ("Wed, 21 Oct 2026 07:28:00 GMT", "Wed, 21 Oct 2026 07:28:00 GMT"),
+])
+def test_parse_retry_after(value, seconds):
+    assert parseRetryAfter(value) == seconds
+
+
+@pytest.mark.parametrize("status", [301, 302, 303, 307, 308])
+def test_redirects_are_not_followed(fake_server, status):
+    # The request with its signature, and maybe a command, would go to whatever address the answer names.
+    fake_server.json_route("*", "/ping", {}, status=status, headers={"Location": "//localhost:1/elsewhere?secret=x"}, protocol=None)
+    t, _ = make(fake_server)
+    for send in (lambda: t.get("ping"), lambda: t.post("ping", {"command": "list"})):
+        with pytest.raises(HungerBridgeProtocolError, match="redirect to http://localhost:1/elsewhere, which") as info:
+            send()
+        assert info.value.code == "redirect" and info.value.status == status
+    assert len(fake_server.requests) == 2
 
 
 @pytest.mark.parametrize(
