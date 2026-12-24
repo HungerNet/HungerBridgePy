@@ -1,14 +1,15 @@
 # HungerBridgePy
 
 Python client for [HungerBridge](https://modrinth.com/project/hungerbridge), the HTTP bridge
-plugin/mod for **Paper, Purpur, Folia, Fabric and NeoForge** Minecraft servers (1.21.11, 26.1.2, 26.2,
-26.3). HungerBridgePy 2 speaks protocol v2 (HungerBridge 5.x).
+plugin/mod for **Paper, Purpur, Folia, Fabric and NeoForge** Minecraft servers (1.21.11 and 26.1.2 to
+26.4.1). HungerBridgePy 2 speaks protocol v2 (HungerBridge 5.x).
 
 ```bash
 pip install hungerbridge
 ```
 
-Upgrading from 1.x: [MIGRATING.md](MIGRATING.md).
+New here? Start with the [tutorials](https://github.com/HungerNet/HungerBridgePy/blob/main/docs/tutorials/README.md).
+Upgrading from 1.x: [MIGRATING.md](https://github.com/HungerNet/HungerBridgePy/blob/main/MIGRATING.md).
 
 ## Quick start
 
@@ -40,6 +41,15 @@ client.log(message="example message", level="CUSTOMLEVEL", thread="CustomThread"
 
 The token id and secret are always two separate values; the constructor takes them as
 keyword arguments and validates them (`ValueError` otherwise).
+
+## Documentation
+
+- **[Tutorials](https://github.com/HungerNet/HungerBridgePy/blob/main/docs/tutorials/README.md)**: 12 tutorials in
+  three tracks (the basics, building bots, under the hood)
+- **[Reference guides](https://github.com/HungerNet/HungerBridgePy/blob/main/docs/README.md)**: getting started, tokens and
+  permissions, commands, metrics, logging, streaming, releases, errors
+- [Architecture](https://github.com/HungerNet/HungerBridgePy/blob/main/docs/architecture.md) (contributors)
+- [Examples](https://github.com/HungerNet/HungerBridgePy/blob/main/examples/README.md): the programs of the tutorials
 
 ## API
 

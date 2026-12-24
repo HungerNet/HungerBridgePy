@@ -6,3 +6,6 @@ build/
 .pytest_cache/
 .env
 .vscode/
+
+# The token that the examples store (examples/bridge.py)
+hungerbridge.json

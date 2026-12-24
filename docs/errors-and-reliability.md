@@ -1,0 +1,109 @@
+# Errors and reliability
+
+## Errors
+
+Everything that goes wrong with a server is a `HungerBridgeError`:
+
+| Exception | When | Try again? |
+| --- | --- | --- |
+| `HungerBridgeConnectionError` | the server (or Modrinth) can't be reached, or didn't answer in time | yes, later |
+| `HungerBridgeRateLimit` | 429, still too many requests after all retries. See `retry_after` (seconds) | yes, later |
+| `HungerBridgeAuthError` | 401, see `reason` below | no |
+| `HungerBridgeForbidden` | 403, the policy lacks a permission, or your address isn't allowed (`reason` `ip_not_allowed`) | no |
+| `HungerBridgeNotFound` | 404, a used or expired pickup, no such release | no |
+| `HungerBridgeProtocolError` | the server isn't HungerBridge 5.x, or sent something invalid | no |
+| `HungerBridgeError` | everything else, see `status` and `code` | depends |
+
+Invalid arguments (a secret that isn't 64 hex characters, an unknown TPS window or memory unit) are a
+`ValueError`, before anything is sent.
+
+Each error has:
+
+| Attribute | Example |
+| --- | --- |
+| `status` | `504`, or `None` if there was no answer |
+| `code` | `'command_timeout'`, `'bad_request'`, `'too_many_clients'` |
+| `reason` | `'token_expired'`, often `None` |
+| `message` | the text, also `str(error)` |
+| `body` | the server's whole answer, a dict or `None` |
+
+```python
+from hungerbridge import HungerBridgeAuthError, HungerBridgeConnectionError, HungerBridgeError
+
+try:
+    print(client.runCommand("list"))
+except HungerBridgeConnectionError:
+    print("the server is offline")
+except HungerBridgeAuthError as error:
+    print(f"check the token: {error.reason}")
+except HungerBridgeError as error:
+    print(f"{error.status} {error.code}: {error}")
+```
+
+Reasons of `HungerBridgeAuthError`:
+
+| `reason` | Fix |
+| --- | --- |
+| `invalid_credentials` | wrong token id or secret; also after `/hb token rotate` |
+| `token_expired`, `token_revoked` | create or rotate the token |
+| `timestamp_out_of_range` | the clocks are more than 5 minutes apart (`skew-seconds`); synchronise them |
+| `nonce_replay` | a request arrived twice, usually because a proxy repeats requests |
+| `query_not_signed` | update this library to 2-dev.3 or newer |
+| `auth_version_too_old` | set `min-auth-version: 1` in `security.yaml`; this library uses version 2 only where a query string needs it |
+
+## Retries
+
+Only HTTP 429 is retried automatically, up to `max_retries` times. The server refuses such a request before
+it does anything, so repeating it is always safe.
+
+A lost connection is **not** retried, because the library can't know whether your command ran. Repeat reads
+as you like; think first before you repeat `runCommand()`. Log streams are the exception, they
+[reconnect by themselves](streaming.md#reconnects).
+
+## Rate limits
+
+HungerBridge's defaults are 5 requests per second for a token and 10 for an address. Short bursts may be
+twice as large. Both are set in `security.yaml`.
+
+```python
+client = BridgeClient(url, token_id=..., token_secret=..., min_interval=0.2, max_retries=5)
+```
+
+`min_interval=0.2` spaces the requests of this client so that they stay below the limit. Several clients
+with the same token share the token's limit but don't know about each other.
+
+## Timeouts
+
+`timeout=(5, 30)`: 5 seconds to connect, 30 to wait for the answer. Keep the second number above 5, the time
+the server gives a command. Log streams don't use this option; they notice a dead connection after 45 seconds.
+
+## Threads
+
+One client can be used by several threads. Each stream has its own thread and its own connection. In
+asyncio, call the methods with `asyncio.to_thread()`, see [tutorial 08](tutorials/bots/08-going-async.md).
+
+## Proxies and certificates
+
+The library uses [requests](https://requests.readthedocs.io), so its environment variables work everywhere:
+`HTTPS_PROXY`, `NO_PROXY`, and `REQUESTS_CA_BUNDLE` for your own certificate authority.
+
+A `session=` that you pass is used for normal requests only. Pickups and log streams open their own
+connections and don't see its settings, so prefer the environment variables.
+
+## Logging
+
+Retries, reconnects and lost events go to the logger `hungerbridge`:
+
+```python
+import logging
+
+logging.basicConfig(level=logging.INFO)
+logging.getLogger("hungerbridge").setLevel(logging.DEBUG)
+```
+
+| Level | What |
+| --- | --- |
+| `DEBUG` | a request is repeated after a 429 |
+| `INFO` | a stream reconnects, or the server restarted |
+| `WARNING` | a stream lost events, or stopped with an error |
+| `ERROR` | one of your callbacks raised an exception |
