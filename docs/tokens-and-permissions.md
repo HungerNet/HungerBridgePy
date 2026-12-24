@@ -56,10 +56,12 @@ HungerBridge's audit log shows which program did what.
 
 ```python
 client.getTokenInfo()
-# {'token_id': 'my-bot', 'policy_id': 'default', 'permissions': ['server.ping', ...], 'expiry': 0}
+# {'token_id': 'my-bot', 'policy_id': 'default', 'permissions': ['server.ping', ...], 'expiry': 0,
+#  'allowed_ips': None, 'rate_limit': {'burst': 10, 'rps': 5}, 'allowed_commands': None}
 ```
 
-`expiry` is a unix timestamp in seconds, `0` means never. This call needs no permission.
+`expiry` is a unix timestamp in seconds, `0` means never. The last three are the policy's limits (HungerBridge 5-alpha.10
+and newer), `None` means no limit. This call needs no permission.
 
 ## Policies
 
@@ -83,7 +85,20 @@ policies:
 
 > **`server.run` is full control of the server.** It can run `op` and `stop`, whatever else the policy
 > says. Give it only to programs that need it. `server.*` includes neither `server.run` nor
-> `server.stop` (HungerBridge 5-alpha.8 and newer); list them by name.
+> `server.stop` (HungerBridge 5-alpha.8 and newer), and `players.*` only reads; list the others by name.
+
+A policy can also limit its tokens (HungerBridge 5-alpha.10 and newer):
+
+```yaml
+  - id: discord-bot
+    permissions: ["server.run", "server.status", "events.read"]
+    allowed-ips: [203.0.113.7]                # may connect from here only
+    rate-limit: {burst: 30, rps: 10}          # instead of the default in security.yaml
+    allowed-commands: [list, say, whitelist]  # what runCommand() may run
+```
+
+`broadcast()` uses the command `tellraw`. What to keep in mind when you allow commands is in HungerBridge's
+[ENDPOINTS.md](https://github.com/HungerNet/HungerBridge/blob/main/ENDPOINTS.md).
 
 ## Which method needs what
 
@@ -92,11 +107,19 @@ policies:
 | none | `getTokenInfo()`, `redeemPickup()`, `BridgeClient.fromPickup()` |
 | `server.ping` | `isOk()`, `getServerTime()`, `getPing()` |
 | `server.meta` | `getServerMeta()`, `getPlatform()`, `getMinecraftVersion()`, `getBridgeVersion()` |
+| `server.status` | `getStatus()` |
 | `server.run` | `runCommand()`, `broadcast()` |
 | `server.stop` | `stopServer()` |
 | `server.log` | `log()` |
 | `server.stream` | `streamLogs()`, `openStream()` |
+| `events.read` | `streamEvents()`, `openEventStream()` |
+| `events.chat`, `events.audit` | the events `player_chat`; `command_executed` and `player_action` |
 | `players.list` | `getPlayers()`, `getPlayerCount()`, `getMaxPlayers()`, `getPlayerStats()` |
+| `players.info` | `getPlayerInfo()` |
+| `players.message` | `messagePlayer()` |
+| `players.kick` | `kickPlayer()` |
+| `players.ban` | `banPlayer()`, `pardonPlayer()` |
+| `players.whitelist` | `getWhitelist()`, `whitelistAdd()`, `whitelistRemove()`, `setWhitelist()` |
 | `world.tps` | `getTPS()`, `getTPSStats()` |
 | `world.mspt` | `getMSPT()` |
 | `world.time` | `getWorldTime()`, `getWorldTimeInfo()` |

@@ -17,12 +17,13 @@ from .exceptions import (  # noqa: E402
     HungerBridgeError,
     HungerBridgeForbidden,
     HungerBridgeNotFound,
+    HungerBridgePlayerNotFound,
     HungerBridgeProtocolError,
     HungerBridgeRateLimit,
 )
 from .protocol import BRIDGE_MAJOR, PROTOCOL_VERSION  # noqa: E402
 from .releases import BridgeRelease, findRelease  # noqa: E402
-from .stream import LogEvent, Stream  # noqa: E402
+from .stream import EventStream, GameEvent, LogEvent, Stream  # noqa: E402
 
 __all__ = [
     "BridgeClient",
@@ -30,6 +31,8 @@ __all__ = [
     "redeemPickup",
     "Stream",
     "LogEvent",
+    "EventStream",
+    "GameEvent",
     "findRelease",
     "BridgeRelease",
     "PROTOCOL_VERSION",
@@ -39,6 +42,7 @@ __all__ = [
     "HungerBridgeAuthError",
     "HungerBridgeForbidden",
     "HungerBridgeNotFound",
+    "HungerBridgePlayerNotFound",
     "HungerBridgeConnectionError",
     "HungerBridgeProtocolError",
     "__version__",

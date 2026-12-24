@@ -6,7 +6,8 @@ Skipped unless one of these is set:
 * ``HB_URL``, ``HB_TOKEN_ID`` and ``HB_TOKEN_SECRET``.
 
 Optional: ``HB_EXPECT_PLATFORM`` (paper|folia|fabric|neoforge|standalone), ``HB_EXPECT_MC`` (e.g. 26.3),
-``HB_ALLOW_STOP=1`` to also exercise ``/server/stop`` as the very last test.
+``HB_ALLOW_STOP=1`` to also exercise ``/server/stop`` as the very last test, ``HB_OPENAPI`` (path of
+HungerBridge's ``api/openapi.yaml``) to check every response and event against it.
 
 Run with ``pytest -m live tests/test_live.py``. The same suite runs against
 ``./gradlew :common:standaloneBridge`` and, in HungerBridge's CI, against real Paper, Purpur,
@@ -15,10 +16,12 @@ Folia, Fabric and NeoForge servers.
 
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 import time
 import uuid
+from datetime import timedelta
 
 import pytest
 import requests
@@ -29,6 +32,7 @@ from hungerbridge import (
     HungerBridgeAuthError,
     HungerBridgeError,
     HungerBridgeNotFound,
+    HungerBridgePlayerNotFound,
     HungerBridgeRateLimit,
 )
 from hungerbridge.auth import buildAuthHeaders
@@ -55,12 +59,45 @@ def client() -> BridgeClient:
     return BridgeClient(_URL, token_id=_ID, token_secret=_SECRET, max_retries=5, retry_backoff=0.5)
 
 
-class Collector:
-    """A connected stream collecting every live event."""
+@pytest.fixture(scope="module", autouse=True)
+def spec():
+    """HungerBridge's API description, or None. Installed before ``client`` redeems the pickup."""
+    path = os.environ.get("HB_OPENAPI")
+    if not path:
+        yield None
+        return
+    from openapi import Spec
 
-    def __init__(self, client: BridgeClient):
+    checked = Spec(path)
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        checked.install(monkeypatch)
+        yield checked
+
+
+@pytest.fixture(autouse=True)
+def follows_the_spec(spec):
+    yield
+    if spec is not None:
+        problems, spec.problems = spec.problems, []
+        assert not problems, "\n".join(problems)
+
+
+@pytest.fixture(scope="module")
+def management(client, spec):
+    """For what HungerBridge 5-alpha.10 added. With HB_OPENAPI it has to be there."""
+    if spec is None:
+        try:
+            client.getStatus()
+        except HungerBridgeNotFound:
+            pytest.skip("the server has no /server/status: it is older than 5-alpha.10")
+
+
+class Collector:
+    """A connected stream collecting every live event (``open``: ``client.openEventStream`` for game events)."""
+
+    def __init__(self, client: BridgeClient, open=None):
         self.events = []
-        self.stream = client.openStream(on_event=self.events.append, on_history=lambda events: None)
+        self.stream = (open or client.openStream)(on_event=self.events.append, on_history=lambda events: None)
 
     def __enter__(self):
         self.stream.connect(history=1, reconnect=True)
@@ -108,6 +145,125 @@ def test_players(client):
     assert isinstance(client.getPlayers(), list)
     assert isinstance(client.getPlayerCount(), int)
     assert client.getMaxPlayers() > 0
+
+
+@pytest.mark.usefixtures("management")
+def test_status_agrees_with_the_single_calls(client):
+    assert client.getTokenInfo()["rate_limit"]["rps"] >= 1
+    status = client.getStatus()
+    assert status["tps"] == -1 or 0 < status["tps"] <= 20.0
+    assert status["mspt"] == -1 or status["mspt"] >= 0
+    assert (status["players_online"], status["players_max"]) == (client.getPlayerCount(), client.getMaxPlayers())
+    assert abs(status["heap_max"] - client.getMemoryStats()["heap_max"]) < 1
+    assert abs(client.getUptime() - status["uptime_ms"]) < 60_000
+
+
+@pytest.fixture
+def player():
+    """A player who never joined: ``(name, uuid)``. The UUID is the one of offline mode, so that it
+    is right on a server in offline mode too."""
+    name = f"hb_{uuid.uuid4().hex[:8]}"
+    digest = bytearray(hashlib.md5(f"OfflinePlayer:{name}".encode()).digest())
+    digest[6], digest[8] = digest[6] & 0x0F | 0x30, digest[8] & 0x3F | 0x80
+    return name, str(uuid.UUID(bytes=bytes(digest)))
+
+
+def undoneAlready(action) -> bool:
+    """The second time there is nothing to undo, and the server may not know the player any more."""
+    try:
+        return action() is False
+    except HungerBridgePlayerNotFound:
+        return True
+
+
+@pytest.mark.usefixtures("management")
+def test_ban_and_pardon(client, player):
+    name, player_uuid = player
+    first = client.banPlayer(name, "live test", timedelta(hours=1), uuid=player_uuid)
+    try:
+        assert first["changed"] is True and first["player"]["uuid"] == player_uuid
+        assert abs(first["expires"] - time.time() - 3600) < 120
+        again = client.banPlayer(player_uuid, "again")
+        assert again["changed"] is False and again["expires"] == first["expires"]
+        ban = client.getPlayerInfo(player_uuid)["ban"]
+        assert ban["reason"] == "live test" and ban["expires"] == first["expires"]
+        assert abs(ban["created"] - time.time()) < 120
+        info = client.getPlayerInfo(name.upper())
+        assert info["online"] is False and info["gamemode"] is None and info["uuid"] == player_uuid
+        if client.getPlatform() != "standalone":   # Minecraft's own list has it too
+            assert name in client.runCommand("banlist players")
+    finally:
+        assert client.pardonPlayer(player_uuid) is True
+    assert undoneAlready(lambda: client.pardonPlayer(player_uuid))
+    assert name not in client.runCommand("banlist players")
+
+
+@pytest.mark.usefixtures("management")
+def test_whitelist(client, player):
+    name, player_uuid = player
+    assert client.whitelistAdd(name, uuid=player_uuid) is True
+    try:
+        assert client.whitelistAdd(name, uuid=player_uuid) is False
+        assert player_uuid in [p["uuid"] for p in client.getWhitelist()["players"]]
+        assert client.getPlayerInfo(player_uuid)["whitelisted"] is True
+    finally:
+        assert client.whitelistRemove(player_uuid) is True
+    assert undoneAlready(lambda: client.whitelistRemove(player_uuid))
+    assert player_uuid not in [p["uuid"] for p in client.getWhitelist()["players"]]
+
+
+@pytest.mark.usefixtures("management")
+def test_whitelist_on_and_off(client):
+    enabled = client.getWhitelist()["enabled"]
+    assert client.setWhitelist(enabled) is False
+    if client.getPlayerCount():
+        pytest.skip("turning the whitelist on could disconnect players")
+    assert client.setWhitelist(not enabled) is True
+    try:
+        assert client.getWhitelist()["enabled"] is not enabled
+    finally:
+        client.setWhitelist(enabled)
+
+
+@pytest.mark.usefixtures("management")
+def test_players_who_are_not_there(client, player):
+    name, player_uuid = player
+    with pytest.raises(HungerBridgePlayerNotFound) as unknown:
+        client.getPlayerInfo(player_uuid)
+    assert unknown.value.code == "player_not_found"
+    for action in (lambda: client.kickPlayer(name), lambda: client.messagePlayer(name, "hi")):
+        with pytest.raises(HungerBridgePlayerNotFound) as info:
+            action()
+        assert info.value.code == "player_not_online"
+    with pytest.raises(HungerBridgeError) as info:
+        client.getPlayerInfo("not a name")
+    assert info.value.status == 400
+
+
+@pytest.mark.usefixtures("management")
+def test_events_of_what_tokens_do(client, player):
+    name, player_uuid = player
+    with Collector(client, lambda **on: client.openEventStream(["command_executed", "player_action"], **on)) as game:
+        client.runCommand("list")
+        client.whitelistAdd(name, uuid=player_uuid)
+        client.whitelistRemove(player_uuid)
+        removed = game.waitFor(lambda e: e.data.get("action") == "whitelist_remove")
+    assert removed and removed[0].data["player"]["uuid"] == player_uuid
+    assert removed[0].data["token_id"] == client.credentials.token_id
+    assert [e.data["command"] for e in game.events if e.type == "command_executed"] == ["list"]
+
+
+@pytest.mark.usefixtures("management")
+def test_event_history_and_permissions(client):
+    client.runCommand("list")
+    event = next(client.streamEvents(["command_executed"], history=True, timeout=15))
+    assert event.type == "command_executed" and event.id == f"{event.epoch}.{event.seq}"
+    started = list(client.streamEvents(["server_started"], history=True, timeout=2))
+    if started:   # unless many events happened since
+        assert started[0].data["minecraft_version"] == client.getMinecraftVersion()
+    with pytest.raises(HungerBridgeError) as info:
+        list(client.streamEvents(["no_such_event"], timeout=15, reconnect=False))
+    assert info.value.status == 400
 
 
 def test_world_metrics(client):
@@ -259,6 +415,16 @@ def test_bad_request_is_400_not_a_dropped_connection(client):
     assert resp.status_code == 400, resp.text
 
 
+def test_zy_every_endpoint_was_checked(spec):
+    if spec is None:
+        pytest.skip("HB_OPENAPI is not set")
+    documented = {f"{method.upper()} {path} 200" for path, item in spec.document["paths"].items() for method in item}
+    missing = documented - spec.seen - {"POST /server/stop 200", "GET /pickup/{id} 200", "GET /server/stream 200", "GET /server/events 200",
+                                        "POST /players/kick 200", "POST /players/message 200"}   # need a player
+    assert not missing
+    assert {"/server/stream log", "/server/stream ready", "/server/events command_executed", "/server/events player_action"} <= spec.seen
+
+
 # -- rate limiting (runs late: exhausts the buckets) ----------------------------------------
 
 
@@ -280,6 +446,9 @@ def test_zz_rate_limit_sends_retry_after_and_client_recovers(client):
 
 
 @pytest.mark.skipif(os.environ.get("HB_ALLOW_STOP") != "1", reason="set HB_ALLOW_STOP=1 to stop the server")
+@pytest.mark.usefixtures("management")
 def test_zzz_stop_server(client):
-    assert client.stopServer() is None
+    with Collector(client, client.openEventStream) as game:
+        assert client.stopServer() is None
+        assert game.waitFor(lambda e: e.type == "server_stopping")[0].data["reason"] == "api"
 

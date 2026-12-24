@@ -5,14 +5,15 @@ from __future__ import annotations
 import json
 import queue
 import time
-from typing import Any, Callable, Iterator, List, Optional, Union
+from datetime import timedelta
+from typing import Any, Callable, Iterable, Iterator, List, Optional, Union
 from urllib.parse import parse_qs, urlparse
 
 import requests
 
 from .auth import Credentials
 from .exceptions import HungerBridgeProtocolError
-from .stream import LogEvent, Stream
+from .stream import EventStream, GameEvent, LogEvent, Stream
 from .transport import DEFAULT_TIMEOUT, Timeout, Transport, checkProtocol, errorFor
 from .units import convertBytes
 
@@ -102,8 +103,8 @@ class BridgeClient:
         """Close the HTTP session (streams have their own connections)."""
         self.transport.session.close()
 
-    def _get(self, path: str) -> dict:
-        return self.transport.get(path)
+    def _get(self, path: str, **params: str) -> dict:
+        return self.transport.get(path, params or None)
 
     def _post(self, path: str, payload: dict) -> dict:
         return self.transport.post(path, payload)
@@ -125,9 +126,12 @@ class BridgeClient:
         return int((time.perf_counter() - start) * 1000)
 
     def getTokenInfo(self) -> dict:
-        """``token_id``, ``policy_id``, effective ``permissions`` and ``expiry`` (unix seconds, 0 = never)."""
+        """``token_id``, ``policy_id``, effective ``permissions``, ``expiry`` (unix seconds, 0 = never)
+        and the limits of the policy: ``allowed_ips`` and ``allowed_commands`` (``None`` = no
+        limit) and ``rate_limit`` (``burst`` and ``rps``)."""
         resp = self._get("auth/check")
-        return {key: resp.get(key) for key in ("token_id", "policy_id", "permissions", "expiry")}
+        return {key: resp.get(key) for key in
+                ("token_id", "policy_id", "permissions", "expiry", "allowed_ips", "rate_limit", "allowed_commands")}
 
     # -- server metadata ------------------------------------------------------------
 
@@ -135,6 +139,16 @@ class BridgeClient:
         """``platform`` (paper/folia/fabric/neoforge), ``minecraft_version``, ``bridge_version``, ``port``, ``protocol_version``."""
         resp = self._get("server/meta")
         return {key: resp.get(key) for key in ("platform", "minecraft_version", "bridge_version", "port", "protocol_version")}
+
+    def getStatus(self, unit: str = "mib") -> dict:
+        """What a dashboard shows, in one request: ``tps``, ``tps_1m``, ``tps_5m``, ``tps_15m``,
+        ``mspt``, ``players_online``, ``players_max``, ``players`` (names, capped),
+        ``heap_used``, ``heap_committed``, ``heap_max`` and ``process_used`` (in ``unit``, see
+        :meth:`getMemoryStats`) and ``uptime_ms``. Unavailable values are -1."""
+        resp = self._get("server/status")
+        suffix = "_bytes"
+        return {key[:-len(suffix)] if key.endswith(suffix) else key: convertBytes(value, unit) if key.endswith(suffix) else value
+                for key, value in resp.items() if key != "ok"}
 
     def getPlatform(self) -> str:
         return self.getServerMeta()["platform"]
@@ -152,6 +166,7 @@ class BridgeClient:
         return list(self._get("players/list").get("players") or [])
 
     def getPlayerCount(self) -> int:
+        """Online players (-1 if unavailable)."""
         return int(self._get("players/list")["count"])
 
     def getMaxPlayers(self) -> int:
@@ -161,6 +176,66 @@ class BridgeClient:
         """One request: ``count`` (online), ``max`` (slots), ``players`` (names, capped)."""
         resp = self._get("players/list")
         return {"count": resp.get("count"), "max": resp.get("max"), "players": list(resp.get("players") or [])}
+
+    # A player is given by name (in any case) or UUID. HungerBridgePlayerNotFound tells whether the
+    # server doesn't know the player, or they are not online.
+
+    def getPlayerInfo(self, player: str) -> dict:
+        """``name``, ``uuid``, ``online``, ``op``, ``whitelisted`` and ``ban`` (``None``, or ``reason``,
+        ``source``, ``created``, ``expires``), and while the player is online (else ``None``)
+        ``gamemode``, ``world``, ``x``, ``y``, ``z``, ``health``, ``food``, ``level``, ``ping_ms``."""
+        return {k: v for k, v in self._get("players/info", player=player).items() if k != "ok"}
+
+    def kickPlayer(self, player: str, reason: Optional[str] = None) -> dict:
+        """Disconnect an online player; returns their ``name`` and ``uuid``."""
+        return self._player("kick", player=player, reason=reason)["player"]
+
+    def banPlayer(
+        self,
+        player: str,
+        reason: Optional[str] = None,
+        duration: Union[int, timedelta, None] = None,
+        *,
+        uuid: Optional[str] = None,
+    ) -> dict:
+        """Ban a player, for ``duration`` (seconds or a ``timedelta``) or forever.
+
+        Returns ``changed`` (false if they were banned already; that ban stays as it is),
+        ``player`` (``name``, ``uuid``) and ``expires`` (epoch seconds, 0 = never). For a player
+        who never joined this server, give their ``uuid`` too: the server does not ask Mojang.
+        """
+        if isinstance(duration, timedelta):
+            duration = int(duration.total_seconds())
+        resp = self._player("ban", player=player, uuid=uuid, reason=reason, duration_seconds=duration)
+        return {k: resp[k] for k in ("changed", "player", "expires")}
+
+    def pardonPlayer(self, player: str) -> bool:
+        """Lift a ban; false if there was none."""
+        return self._player("pardon", player=player)["changed"]
+
+    def getWhitelist(self) -> dict:
+        """``enabled`` and ``players`` (each with ``name`` and ``uuid``)."""
+        resp = self._get("players/whitelist")
+        return {"enabled": resp["enabled"], "players": list(resp["players"])}
+
+    def whitelistAdd(self, player: str, *, uuid: Optional[str] = None) -> bool:
+        """Add a player (``uuid``: see :meth:`banPlayer`); false if they were on the list already."""
+        return self._player("whitelist", action="add", player=player, uuid=uuid)["changed"]
+
+    def whitelistRemove(self, player: str) -> bool:
+        """Remove a player; false if they were not on the list."""
+        return self._player("whitelist", action="remove", player=player)["changed"]
+
+    def setWhitelist(self, enabled: bool) -> bool:
+        """Turn the whitelist on or off; false if it was so already."""
+        return self._player("whitelist", action="on" if enabled else "off")["changed"]
+
+    def messagePlayer(self, player: str, message: str) -> None:
+        """Show ``message`` (plain text, at most 256 characters) to one online player."""
+        self._player("message", player=player, message=message)
+
+    def _player(self, endpoint: str, **fields: Any) -> dict:
+        return self._post(f"players/{endpoint}", {k: v for k, v in fields.items() if v is not None})
 
     # -- world ----------------------------------------------------------------------
 
@@ -190,7 +265,7 @@ class BridgeClient:
         return {key: resp.get(key) for key in ("time", "full_time", "day", "server_time")}
 
     def getWorldWeather(self) -> str:
-        """``clear``, ``rain`` or ``thunder``."""
+        """``clear``, ``rain`` or ``thunder`` (``unknown`` if unavailable)."""
         return self._get("world/weather")["weather"]
 
     def getLoadedChunks(self) -> dict:
@@ -248,7 +323,10 @@ class BridgeClient:
 
         Raises:
             HungerBridgeError: ``code == "command_timeout"`` (HTTP 504) when the server thread
-                did not run the command within 5 seconds.
+                did not finish the command within 5 seconds. ``reason`` is ``not_run`` if it never
+                started (and never will), or ``still_running``.
+            HungerBridgeForbidden: ``reason == "command_not_allowed"`` when the token's policy
+                has ``allowed-commands`` without this command.
         """
         resp = self._post("server/run", {"command": command, "show_console": bool(show_console)})
         return "\n".join(str(line) for line in resp.get("output") or [])
@@ -285,7 +363,7 @@ class BridgeClient:
         """Stop the Minecraft server (like ``/stop``)."""
         self._post("server/stop", {})
 
-    # -- log stream -----------------------------------------------------------------
+    # -- streams -----------------------------------------------------------------
 
     def openStream(
         self,
@@ -320,9 +398,53 @@ class BridgeClient:
         Example::
 
             for event in client.streamLogs(history=20):
-                if "joined the game" in event.message:
+                if event.level == "ERROR":
                     print(event.line)
         """
+        return self._iterate(self.openStream, history, timeout, reconnect)
+
+    def openEventStream(
+        self,
+        types: Optional[Iterable[str]] = None,
+        *,
+        on_event: Optional[Callable[[GameEvent], None]] = None,
+        on_history: Optional[Callable[[List[GameEvent]], None]] = None,
+        on_close: Optional[Callable[[Optional[BaseException]], None]] = None,
+    ) -> EventStream:
+        """A new, independent :class:`EventStream`; call ``.connect()`` on it."""
+        return EventStream(
+            self.base,
+            lambda query="": self.transport.authHeaders("GET", "/server/events", query=query),
+            types,
+            on_event=on_event,
+            on_history=on_history,
+            on_close=on_close,
+        )
+
+    def streamEvents(
+        self,
+        types: Optional[Iterable[str]] = None,
+        history: Union[int, bool, None] = None,
+        *,
+        timeout: Optional[float] = None,
+        reconnect: bool = True,
+    ) -> Iterator[GameEvent]:
+        """Yield :class:`GameEvent` objects as things happen in the game (blocking iterator).
+
+        ``types`` selects event types: ``server_started``, ``server_stopping``, ``player_join``,
+        ``player_leave``, ``player_chat``, ``player_death``, ``player_advancement``, ``tps_alert``,
+        ``command_executed``, ``player_action``. The default is every type the token may see. The
+        other arguments and the end of the iteration are as for :meth:`streamLogs`.
+
+        Example::
+
+            for event in client.streamEvents(["player_join", "player_leave"]):
+                print(event.type, event.player)
+        """
+        return self._iterate(lambda **callbacks: self.openEventStream(types, **callbacks), history, timeout, reconnect)
+
+    @staticmethod
+    def _iterate(open_stream: Callable[..., Stream], history: Union[int, bool, None], timeout: Optional[float], reconnect: bool) -> Iterator[Any]:
         items: "queue.Queue[Any]" = queue.Queue()
         finished = object()
 
@@ -330,7 +452,7 @@ class BridgeClient:
             for event in events:
                 items.put(event)
 
-        stream = self.openStream(on_event=items.put, on_history=onHistory, on_close=lambda error: items.put((finished, error)))
+        stream = open_stream(on_event=items.put, on_history=onHistory, on_close=lambda error: items.put((finished, error)))
         stream.connect(history, reconnect=reconnect)
         try:
             while True:

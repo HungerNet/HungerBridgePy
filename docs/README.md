@@ -16,10 +16,12 @@ Start here if you are new: [tutorials/](tutorials/README.md), 12 tutorials in th
 2. [Tokens and permissions](tokens-and-permissions.md): pickups, storing tokens, policies, which method needs which permission
 3. [Commands](commands.md): run commands, read their output, broadcast, stop the server
 4. [Metrics](metrics.md): players, TPS, world, memory, CPU and the rest
-5. [Logging](logging.md): write to the server log with your own level, thread and logger
-6. [Log streaming](streaming.md): follow the console with an iterator or with callbacks
-7. [Releases](releases.md): find HungerBridge jars on Modrinth
-8. [Errors and reliability](errors-and-reliability.md): exceptions, retries, rate limits, timeouts, threads
+5. [Players](players.md): look up, message, kick and ban players, whitelist
+6. [Logging](logging.md): write to the server log with your own level, thread and logger
+7. [Log streaming](streaming.md): follow the console with an iterator or with callbacks
+8. [Game events](events.md): joins, chat, deaths, low TPS and more
+9. [Releases](releases.md): find HungerBridge jars on Modrinth
+10. [Errors and reliability](errors-and-reliability.md): exceptions, retries, rate limits, timeouts, threads
 
 ## Migration and architecture
 

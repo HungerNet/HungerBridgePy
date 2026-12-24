@@ -10,6 +10,7 @@ __all__ = [
     "HungerBridgeAuthError",
     "HungerBridgeForbidden",
     "HungerBridgeNotFound",
+    "HungerBridgePlayerNotFound",
     "HungerBridgeConnectionError",
     "HungerBridgeProtocolError",
 ]
@@ -19,8 +20,9 @@ class HungerBridgeError(Exception):
     """Base error. ``status``, ``code`` and ``reason`` mirror the server's error body.
 
     Server error bodies look like ``{"ok": false, "error": "<code>", "message": "<text>",
-    "reason": "<optional detail>"}``. Notable codes: ``command_timeout`` (HTTP 504, the server
-    thread did not run a command in time), ``too_many_clients`` (503, stream limit).
+    "reason": "<optional detail>"}``. Notable codes: ``command_timeout`` and ``server_timeout``
+    (HTTP 504, the server thread did not finish in time; ``reason`` is ``not_run`` if it never
+    started and never will, or ``still_running``), ``too_many_clients`` (503, stream limit).
     """
 
     def __init__(
@@ -61,12 +63,20 @@ class HungerBridgeAuthError(HungerBridgeError):
 
 
 class HungerBridgeForbidden(HungerBridgeError):
-    """HTTP 403: the token lacks the endpoint's permission node, or the client IP is not
-    allowed by ``security.yaml`` (``reason == "ip_not_allowed"``)."""
+    """HTTP 403: the token lacks the endpoint's permission node, or ``reason`` is
+
+    * ``ip_not_allowed``: ``security.yaml`` does not allow the client's address;
+    * ``ip_not_allowed_for_token``: the token's policy does not allow it;
+    * ``command_not_allowed``: the policy's ``allowed-commands`` does not list the command."""
 
 
 class HungerBridgeNotFound(HungerBridgeError):
     """HTTP 404: unknown endpoint or pickup; also a release that does not exist."""
+
+
+class HungerBridgePlayerNotFound(HungerBridgeNotFound):
+    """The server does not know the player (``code == "player_not_found"``), or the player is
+    not online (``code == "player_not_online"``)."""
 
 
 class HungerBridgeConnectionError(HungerBridgeError):

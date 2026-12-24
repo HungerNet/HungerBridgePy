@@ -4,6 +4,18 @@ Each method sends one request and returns the current value; nothing is cached. 
 values of one area, use the `...Stats()` method: `getPlayerStats()` is one request, `getPlayerCount()`
 plus `getMaxPlayers()` are two.
 
+## Everything for a dashboard
+
+```python
+client.getStatus()
+# {'tps': 20.0, 'tps_1m': 19.9, 'tps_5m': 19.8, 'tps_15m': 19.7, 'mspt': 12.4, 'players_online': 2, 'players_max': 20,
+#  'players': ['Steve', 'Alex'], 'heap_used': 950.0, 'heap_committed': 2048.0, 'heap_max': 4096.0,
+#  'process_used': 2900.0, 'uptime_ms': 7200000}
+```
+
+One request, so prefer it if you poll. Memory is in MiB; `getStatus("gib")` changes the unit. It needs the permission
+`server.status` and HungerBridge 5-alpha.10 or newer.
+
 ## Players
 
 ```python
@@ -42,7 +54,7 @@ On Folia, which has no single tick loop, TPS and MSPT are those of the region at
 ```python
 client.getWorldTime()       # 6000, tick of the day, 0 to 23999
 client.getWorldTimeInfo()   # {'time': 6000, 'full_time': 30000, 'day': 1, 'server_time': 1700000000}
-client.getWorldWeather()    # 'clear', 'rain' or 'thunder'
+client.getWorldWeather()    # 'clear', 'rain', 'thunder', or 'unknown' if unavailable
 client.getLoadedChunks()    # {'total': 441, 'world': 441, 'world_nether': 0, 'world_the_end': 0}
 client.getLoadedEntities()  # the same keys
 ```

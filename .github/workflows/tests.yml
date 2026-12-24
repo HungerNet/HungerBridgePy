@@ -30,9 +30,19 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      # A change to both repositories is tested together: the branch of the same name, else main.
+      - name: Find the HungerBridge branch
+        id: server
+        env:
+          BRANCH: ${{ github.head_ref || github.ref_name }}
+        run: |
+          REF=main
+          if git ls-remote --exit-code https://github.com/HungerNet/HungerBridge "refs/heads/$BRANCH"; then REF="$BRANCH"; fi
+          echo "ref=$REF" | tee -a "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
         with:
           repository: HungerNet/HungerBridge
+          ref: ${{ steps.server.outputs.ref }}
           path: HungerBridge
       - uses: actions/setup-java@v4
         with:
@@ -54,7 +64,9 @@ jobs:
           grep '^PICKUP_URL=' ../bridge.log | head -1 | cut -d= -f2- > ../pickup.txt
           test -s ../pickup.txt || (cat ../bridge.log; exit 1)
       - name: Live protocol tests
-        run: HB_PICKUP_URL="$(cat pickup.txt)" HB_EXPECT_PLATFORM=standalone pytest -q -m live tests/test_live.py
+        run: |
+          if [ -f HungerBridge/api/openapi.yaml ]; then export HB_OPENAPI="$PWD/HungerBridge/api/openapi.yaml"; fi
+          HB_PICKUP_URL="$(cat pickup.txt)" HB_EXPECT_PLATFORM=standalone pytest -q -m live tests/test_live.py
       - name: Bridge log
         if: always()
         run: cat bridge.log || true

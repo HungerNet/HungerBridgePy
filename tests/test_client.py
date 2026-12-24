@@ -1,5 +1,6 @@
 import importlib
 import json
+from datetime import timedelta
 
 import pytest
 
@@ -9,9 +10,11 @@ from hungerbridge import (
     Credentials,
     HungerBridgeError,
     HungerBridgeNotFound,
+    HungerBridgePlayerNotFound,
     HungerBridgeProtocolError,
     redeemPickup,
 )
+from hungerbridge.auth import sign, stringToSign
 
 from conftest import SECRET
 
@@ -83,7 +86,8 @@ def test_meta_world_and_system(client, fake_server):
     fake_server.json_route("GET", "/system/gc", {"ok": True, "gc_type": "G1", "gc_count": 3, "gc_time_ms": 9, "last_gc_pause_ms": 4, "avg_gc_pause_ms": 3})
     fake_server.json_route("GET", "/system/threads", {"ok": True, "current": 1, "peak": 2, "daemon": 3})
     fake_server.json_route("GET", "/system/uptime", {"ok": True, "uptime_ms": 1234})
-    fake_server.json_route("GET", "/auth/check", {"ok": True, "token_id": "tok", "policy_id": "admin", "permissions": ["*"], "expiry": 0})
+    fake_server.json_route("GET", "/auth/check", {"ok": True, "token_id": "tok", "policy_id": "admin", "permissions": ["*"], "expiry": 0,
+                                                    "allowed_ips": ["10.0.0.0/8"], "rate_limit": {"burst": 5, "rps": 2}, "allowed_commands": None})
     assert client.getPlatform() == "paper" and client.getBridgeVersion() == "5-alpha.1"
     assert client.getServerMeta()["protocol_version"] == 2
     assert client.getWorldTime() == 6000 and client.getWorldTimeInfo()["day"] == 1
@@ -92,7 +96,8 @@ def test_meta_world_and_system(client, fake_server):
     assert client.getGCStats()["gc_type"] == "G1"
     assert client.getThreadStats() == {"current": 1, "peak": 2, "daemon": 3}
     assert client.getUptime() == 1234
-    assert client.getTokenInfo() == {"token_id": "tok", "policy_id": "admin", "permissions": ["*"], "expiry": 0}
+    assert client.getTokenInfo() == {"token_id": "tok", "policy_id": "admin", "permissions": ["*"], "expiry": 0,
+                                     "allowed_ips": ["10.0.0.0/8"], "rate_limit": {"burst": 5, "rps": 2}, "allowed_commands": None}
 
 
 def test_run_command_wire_format_and_suppression_default(client, fake_server):
@@ -160,3 +165,67 @@ def test_redeem_pickup_errors(fake_server):
     with pytest.raises(HungerBridgeProtocolError):
         redeemPickup(f"{fake_server.url}/pickup/old?passkey=pk")
 
+
+def test_status(client, fake_server):
+    mib = 1024 * 1024
+    fake_server.json_route("GET", "/server/status", {
+        "ok": True, "tps": 20.0, "tps_1m": 19.9, "tps_5m": -1, "tps_15m": 20.0, "mspt": 3.5, "players_online": 1,
+        "players_max": 20, "players": ["Steve"], "heap_used_bytes": 100 * mib, "heap_committed_bytes": 200 * mib,
+        "heap_max_bytes": 1024 * mib, "process_used_bytes": 0, "uptime_ms": 5})
+    assert client.getStatus() == {
+        "tps": 20.0, "tps_1m": 19.9, "tps_5m": -1, "tps_15m": 20.0, "mspt": 3.5, "players_online": 1, "players_max": 20,
+        "players": ["Steve"], "heap_used": 100.0, "heap_committed": 200.0, "heap_max": 1024.0, "process_used": 0.0, "uptime_ms": 5}
+    assert client.getStatus("gib")["heap_max"] == 1.0
+
+
+STEVE = {"name": "Steve", "uuid": "8667ba71-b85a-4004-af54-457a9734eed7"}
+
+
+def test_player_info_signs_the_query(client, fake_server):
+    fake_server.json_route("GET", "/players/info", {"ok": True, **STEVE, "online": False, "ban": None})
+    assert client.getPlayerInfo("Steve & co") == {**STEVE, "online": False, "ban": None}
+    request = fake_server.requests[0]
+    path, _, query = request.path.partition("?")
+    assert query == "player=Steve%20%26%20co"
+    message = stringToSign("GET", path, request.headers["X-Auth-Timestamp"], request.headers["X-Auth-Nonce"], "", query)
+    assert request.headers["X-Auth-Version"] == "2"
+    assert request.headers["X-Auth-Signature"] == sign(bytes.fromhex(SECRET), message)
+
+
+def test_player_actions_send_only_what_was_given(client, fake_server):
+    for action in ("kick", "ban", "pardon", "whitelist", "message"):
+        fake_server.json_route("POST", f"/players/{action}", {"ok": True, "changed": True, "player": STEVE, "expires": 7})
+    fake_server.json_route("GET", "/players/whitelist", {"ok": True, "enabled": True, "players": [STEVE]})
+    assert client.kickPlayer("steve") == STEVE
+    client.kickPlayer("steve", "bye")
+    assert client.banPlayer("steve") == {"changed": True, "player": STEVE, "expires": 7}
+    client.banPlayer("steve", "spam", 60)
+    client.banPlayer("steve", duration=timedelta(days=1), uuid=STEVE["uuid"])
+    assert client.pardonPlayer("steve") is True
+    assert client.whitelistAdd("steve", uuid=STEVE["uuid"]) is True
+    client.whitelistRemove("steve")
+    client.setWhitelist(True)
+    client.setWhitelist(False)
+    client.messagePlayer("steve", "hi")
+    assert client.getWhitelist() == {"enabled": True, "players": [STEVE]}
+    assert [(r.path[len("/players/"):], r.json()) for r in fake_server.requests if r.method == "POST"] == [
+        ("kick", {"player": "steve"}),
+        ("kick", {"player": "steve", "reason": "bye"}),
+        ("ban", {"player": "steve"}),
+        ("ban", {"player": "steve", "reason": "spam", "duration_seconds": 60}),
+        ("ban", {"player": "steve", "duration_seconds": 86400, "uuid": STEVE["uuid"]}),
+        ("pardon", {"player": "steve"}),
+        ("whitelist", {"action": "add", "player": "steve", "uuid": STEVE["uuid"]}),
+        ("whitelist", {"action": "remove", "player": "steve"}),
+        ("whitelist", {"action": "on"}),
+        ("whitelist", {"action": "off"}),
+        ("message", {"player": "steve", "message": "hi"}),
+    ]
+
+
+@pytest.mark.parametrize("code", ["player_not_found", "player_not_online"])
+def test_an_unknown_player_has_its_own_error(client, fake_server, code):
+    fake_server.json_route("POST", "/players/kick", {"ok": False, "error": code, "message": "x"}, status=404)
+    with pytest.raises(HungerBridgePlayerNotFound) as info:
+        client.kickPlayer("nobody")
+    assert info.value.code == code and isinstance(info.value, HungerBridgeNotFound)

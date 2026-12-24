@@ -9,8 +9,9 @@ Everything that goes wrong with a server is a `HungerBridgeError`:
 | `HungerBridgeConnectionError` | the server (or Modrinth) can't be reached, or didn't answer in time | yes, later |
 | `HungerBridgeRateLimit` | 429, still too many requests after all retries. See `retry_after` (seconds) | yes, later |
 | `HungerBridgeAuthError` | 401, see `reason` below | no |
-| `HungerBridgeForbidden` | 403, the policy lacks a permission, or your address isn't allowed (`reason` `ip_not_allowed`) | no |
+| `HungerBridgeForbidden` | 403, the policy lacks a permission, your address isn't allowed (`reason` `ip_not_allowed`, `ip_not_allowed_for_token`), or the command isn't (`command_not_allowed`) | no |
 | `HungerBridgeNotFound` | 404, a used or expired pickup, no such release | no |
+| `HungerBridgePlayerNotFound` | 404, a kind of `HungerBridgeNotFound`: the server doesn't know the player, or they are offline (`code`) | no |
 | `HungerBridgeProtocolError` | the server isn't HungerBridge 5.x, or sent something invalid | no |
 | `HungerBridgeError` | everything else, see `status` and `code` | depends |
 
@@ -63,7 +64,8 @@ as you like; think first before you repeat `runCommand()`. Log streams are the e
 ## Rate limits
 
 HungerBridge's defaults are 5 requests per second for a token and 10 for an address. Short bursts may be
-twice as large. Both are set in `security.yaml`.
+twice as large. Both are set in `security.yaml`, and
+a policy can have its own limit for tokens.
 
 ```python
 client = BridgeClient(url, token_id=..., token_secret=..., min_interval=0.2, max_retries=5)

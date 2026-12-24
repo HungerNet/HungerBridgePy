@@ -1,6 +1,7 @@
 # Log streaming
 
-HungerBridge streams everything that is written to the server log. There are two ways to read it:
+HungerBridge streams everything that is written to the server log. (For joins, chat, deaths and the like,
+[game events](events.md) are easier to use.) There are two ways to read it:
 
 | | `streamLogs()` | `openStream()` |
 | --- | --- | --- |

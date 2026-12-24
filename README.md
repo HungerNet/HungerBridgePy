@@ -47,7 +47,7 @@ keyword arguments and validates them (`ValueError` otherwise).
 - **[Tutorials](https://github.com/HungerNet/HungerBridgePy/blob/main/docs/tutorials/README.md)**: 12 tutorials in
   three tracks (the basics, building bots, under the hood)
 - **[Reference guides](https://github.com/HungerNet/HungerBridgePy/blob/main/docs/README.md)**: getting started, tokens and
-  permissions, commands, metrics, logging, streaming, releases, errors
+  permissions, commands, metrics, players, logging, streaming, game events, releases, errors
 - [Architecture](https://github.com/HungerNet/HungerBridgePy/blob/main/docs/architecture.md) (contributors)
 - [Examples](https://github.com/HungerNet/HungerBridgePy/blob/main/examples/README.md): the programs of the tutorials
 
@@ -56,9 +56,14 @@ keyword arguments and validates them (`ValueError` otherwise).
 | Method | Endpoint | Returns |
 |---|---|---|
 | `isOk()`, `getServerTime()`, `getPing()` | `GET /ping` | bool, epoch ms, RTT ms |
-| `getTokenInfo()` | `GET /auth/check` | `token_id`, `policy_id`, `permissions`, `expiry` |
+| `getTokenInfo()` | `GET /auth/check` | `token_id`, `policy_id`, `permissions`, `expiry`, limits |
 | `getServerMeta()`, `getPlatform()`, `getMinecraftVersion()`, `getBridgeVersion()` | `GET /server/meta` | dict / str |
+| `getStatus(unit='mib')` | `GET /server/status` | TPS, tick time, players and memory in one request |
 | `getPlayers()`, `getPlayerCount()`, `getMaxPlayers()`, `getPlayerStats()` | `GET /players/list` | names, counts |
+| `getPlayerInfo(player)` | `GET /players/info` | dict |
+| `messagePlayer(player, message)`, `kickPlayer(player, reason=None)` | `POST /players/message`, `/players/kick` | |
+| `banPlayer(player, reason=None, duration=None, *, uuid=None)`, `pardonPlayer(player)` | `POST /players/ban`, `/players/pardon` | dict / bool |
+| `getWhitelist()`, `whitelistAdd(player, *, uuid=None)`, `whitelistRemove(player)`, `setWhitelist(enabled)` | `/players/whitelist` | dict / bool |
 | `getTPS(window='current'\|'1m'\|'5m'\|'15m')`, `getTPSStats()` | `GET /world/tps` | float, `-1` if unavailable |
 | `getMSPT()` | `GET /world/mspt` | float |
 | `getWorldTime()`, `getWorldTimeInfo()`, `getWorldWeather()` | `GET /world/time`, `/world/weather` | tick of day / dict / `clear`/`rain`/`thunder` |
@@ -70,6 +75,8 @@ keyword arguments and validates them (`ValueError` otherwise).
 | `stopServer()` | `POST /server/stop` | |
 | `streamLogs(history=None, *, timeout=None, reconnect=True)` | `GET /server/stream` | iterator of `LogEvent` |
 | `openStream(*, on_event, on_history, on_close)` | `GET /server/stream` | `Stream` |
+| `streamEvents(types=None, history=None, *, timeout=None, reconnect=True)` | `GET /server/events` | iterator of `GameEvent` |
+| `openEventStream(types=None, *, on_event, on_history, on_close)` | `GET /server/events` | `EventStream` |
 | `BridgeClient.fromPickup(url, **options)`, `redeemPickup(url)` | `GET /pickup/<id>` | client / `Credentials` |
 | `findRelease(minecraft_version, loader, *, version=None)` | Modrinth | `BridgeRelease` |
 
@@ -100,6 +107,18 @@ components are flattened, formatting codes and chat decorations are removed:
 ```python
 client.log("System chat: Hello", normalize=True)     # logs and returns "Hello"
 ```
+
+### Game events and players
+
+```python
+for event in client.streamEvents(["player_join", "player_chat"]):
+    if event.type == "player_join":
+        client.messagePlayer(event.player, "Welcome!")
+```
+
+See [Game events](https://github.com/HungerNet/HungerBridgePy/blob/main/docs/events.md) and
+[Players](https://github.com/HungerNet/HungerBridgePy/blob/main/docs/players.md). These, `getStatus()` and the limits in
+`getTokenInfo()` need HungerBridge 5-alpha.10 or newer.
 
 ### Log streaming
 

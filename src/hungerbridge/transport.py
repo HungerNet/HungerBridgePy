@@ -5,7 +5,8 @@ from __future__ import annotations
 import logging
 import threading
 import time
-from typing import Any, Callable, Optional, Tuple, Union
+from typing import Any, Callable, Dict, Optional, Tuple, Union
+from urllib.parse import quote, urlencode
 
 import requests
 
@@ -17,12 +18,13 @@ from .exceptions import (
     HungerBridgeError,
     HungerBridgeForbidden,
     HungerBridgeNotFound,
+    HungerBridgePlayerNotFound,
     HungerBridgeProtocolError,
     HungerBridgeRateLimit,
 )
 from .protocol import PROTOCOL_HEADER, PROTOCOL_VERSION
 
-__all__ = ["Transport", "DEFAULT_TIMEOUT", "Timeout", "errorFor", "parseRetryAfter", "checkProtocol"]
+__all__ = ["Transport", "DEFAULT_TIMEOUT", "Timeout", "errorFor", "parseRetryAfter", "queryString", "checkProtocol"]
 
 log = logging.getLogger("hungerbridge")
 
@@ -39,6 +41,10 @@ _STATUS_ERRORS = {
     404: HungerBridgeNotFound,
     429: HungerBridgeRateLimit,
 }
+
+
+def queryString(params: Optional[Dict[str, str]]) -> str:
+    return urlencode(params, quote_via=quote) if params else ""
 
 
 def parseRetryAfter(value: Optional[str]) -> Union[int, str, None]:
@@ -66,6 +72,8 @@ def errorFor(response: requests.Response) -> HungerBridgeError:
     text = data.get("message") if isinstance(data.get("message"), str) else response.text[:200]
     message = f"HungerBridge {response.status_code} {code or 'error'}" + (f" ({reason})" if reason else "") + (f": {text}" if text else "")
     cls = _STATUS_ERRORS.get(response.status_code, HungerBridgeError)
+    if code in ("player_not_found", "player_not_online"):
+        cls = HungerBridgePlayerNotFound
     kwargs = dict(status=response.status_code, code=code, reason=reason, body=data or None)
     if cls is HungerBridgeRateLimit:
         return HungerBridgeRateLimit(message, retry_after=parseRetryAfter(response.headers.get("Retry-After")), **kwargs)
@@ -129,13 +137,13 @@ class Transport:
                 self._sleep(wait)
             self._last_request = time.monotonic()
 
-    def get(self, path: str) -> Any:
-        return self.request("GET", path)
+    def get(self, path: str, params: Optional[Dict[str, str]] = None) -> Any:
+        return self.request("GET", path, params=params)
 
     def post(self, path: str, payload: Any) -> Any:
         return self.request("POST", path, payload)
 
-    def request(self, method: str, path: str, payload: Any = None) -> Any:
+    def request(self, method: str, path: str, payload: Any = None, params: Optional[Dict[str, str]] = None) -> Any:
         """Send a signed request and return the decoded JSON body.
 
         HTTP 429 is retried up to ``max_retries`` times, waiting
@@ -143,11 +151,12 @@ class Transport:
         server rate-limits before verifying, so a throttled request has no side effect).
         """
         full_path = "/" + path.lstrip("/")
-        url = self.base_url + full_path
+        query = queryString(params)
+        url = self.base_url + full_path + (f"?{query}" if query else "")
         body = canonicalBody(payload) if method.upper() != "GET" else None
         for attempt in range(self.max_retries + 1):
             self._throttle()
-            headers = self.authHeaders(method, full_path, payload if body is not None else None)
+            headers = self.authHeaders(method, full_path, payload if body is not None else None, query)
             try:
                 response = self.session.request(method, url, headers=headers, data=body, timeout=self.timeout)
             except requests.exceptions.Timeout as exc:

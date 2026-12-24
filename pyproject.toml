@@ -8,7 +8,7 @@ build-backend = "setuptools.build_meta"
 # been `hungerbridge`, so the distribution now uses the same name.
 name = "hungerbridge"
 version = "0.0.0"  # injected from version.yaml by .github/workflows/release.yml
-description = "Python client for HungerBridge, the HTTP bridge inside Paper, Purpur, Folia and Fabric Minecraft servers (protocol v2)"
+description = "Python client for HungerBridge, the HTTP bridge inside Paper, Purpur, Folia, Fabric and NeoForge Minecraft servers (protocol v2)"
 readme = "README.md"
 requires-python = ">=3.9"
 license = "GPL-3.0-only"
@@ -33,7 +33,7 @@ classifiers = [
 ]
 
 [project.optional-dependencies]
-test = ["pytest>=7"]
+test = ["pytest>=7", "jsonschema>=4.18", "pyyaml>=6"]
 
 [project.urls]
 Homepage = "https://github.com/HungerNet/HungerBridgePy"

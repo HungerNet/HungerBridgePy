@@ -39,10 +39,16 @@ try:
 except HungerBridgeError as error:
     if error.code != "command_timeout":
         raise
-    print("no answer within 5 seconds")
+    print("no answer within 5 seconds:", error.reason)
 ```
 
-The command **may still run** later, so don't blindly send it again.
+`error.reason` says whether you can send it again (HungerBridge 5-alpha.10 and newer; `None` on older ones, where the
+command may still run later):
+
+| `reason` | Meaning |
+| --- | --- |
+| `not_run` | the server never got to it, and won't run it later |
+| `still_running` | it has begun, and its result is unknown |
 
 ## Broadcast
 
@@ -75,7 +81,8 @@ def kick(client, name):
     return client.runCommand(f"kick {name}")
 ```
 
-Without the check, `kick("@a")` kicks everyone.
+Without the check, `kick("@a")` kicks everyone. For kicks, bans, the whitelist and messages you don't need commands:
+the methods for [players](players.md) check the name themselves, and their permissions don't include every other command.
 
 ## Stop the server
 

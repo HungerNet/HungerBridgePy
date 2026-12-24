@@ -19,7 +19,7 @@ client.py  BridgeClient, redeemPickup()       what users call; turns answers int
 ├── transport.py   Transport                  one signed request: throttle, retry 429, check protocol, map errors
 │   ├── auth.py        Credentials, signing
 │   └── canonical.py   canonical JSON, query and path: the exact bytes that are signed
-└── stream.py      Stream, LogEvent           Server-Sent Events, reconnect, resume
+└── stream.py      Stream, EventStream        Server-Sent Events, reconnect, resume
 releases.py    findRelease(), BridgeRelease    Modrinth, independent of the rest
 exceptions.py  protocol.py  units.py          errors, protocol constants, byte units
 ```
@@ -52,7 +52,7 @@ The signature is HMAC-SHA256 with the token's 32-byte secret, over these lines j
 | Version | Lines | Used for |
 | --- | --- | --- |
 | 1 | method, path, timestamp, nonce, body | requests without a query string |
-| 2 (`X-Auth-Version: 2`) | method, path, **query**, timestamp, nonce, body | requests with one: `/server/stream?history=N` |
+| 2 (`X-Auth-Version: 2`) | method, path, **query**, timestamp, nonce, body | requests with one: `/server/stream?history=N`, `/players/info?player=N` |
 
 `canonical.py` must produce the same bytes as the Java server. The details that matter (key order, escapes,
 characters outside the BMP) are in its docstring, and `tests/data/protocol-vectors.json` holds test vectors that
@@ -97,7 +97,7 @@ These run offline, against a small HTTP server in `tests/conftest.py`:
 | --- | --- |
 | `test_canonical.py`, `test_auth.py` | signing, with the shared test vectors |
 | `test_transport.py`, `test_client.py` | requests, retries, errors, every method |
-| `test_stream.py`, `test_stream_logs.py` | parsing, reconnects, resuming, `streamLogs()` |
+| `test_stream.py`, `test_stream_logs.py`, `test_stream_events.py` | parsing, reconnects, resuming, `streamLogs()`, `streamEvents()` |
 | `test_releases.py` | Modrinth, with a fake API |
 | `test_examples.py` | every script in `examples/`, and that each tutorial shows the same code as its example |
 
@@ -105,7 +105,8 @@ Two suites are off by default:
 
 - `pytest -m live tests/test_live.py` needs a server: set `HB_PICKUP_URL`, or `HB_URL`, `HB_TOKEN_ID` and
   `HB_TOKEN_SECRET`. No Minecraft is needed: `./gradlew :common:standaloneBridge` in the HungerBridge repository runs
-  the real HTTP code with a fake game and prints a pickup URL.
+  the real HTTP code with a fake game and prints a pickup URL. Set `HB_OPENAPI` to HungerBridge's `api/openapi.yaml` to
+  check every response against it (`tests/openapi.py`).
 - `HB_MODRINTH=1 pytest -m modrinth` asks the real Modrinth.
 
 The code in a tutorial's "Complete program" is the example without its docstring. After you change an

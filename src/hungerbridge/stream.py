@@ -1,4 +1,5 @@
-"""Client for ``GET /server/stream`` (Server-Sent Events, protocol v2).
+"""Clients for ``GET /server/stream`` (the console) and ``GET /server/events`` (what happens in
+the game), both Server-Sent Events of protocol v2.
 
 Wire format (defined by HungerBridge)::
 
@@ -17,6 +18,7 @@ The first connection asks for ``?history=N`` (or ``all``); reconnections send
 ``Last-Event-ID`` so the server replays exactly the events that were missed. When the
 server can no longer replay them (its buffer rolled over, or it restarted), ``ready``
 reports ``gap: true``; the stream logs a warning and counts it in :attr:`Stream.gaps`.
+Game events have their type as ``event`` and other fields in ``data``.
 """
 
 from __future__ import annotations
@@ -29,8 +31,8 @@ import random
 import re
 import socket
 import threading
-from dataclasses import dataclass
-from typing import Callable, Dict, Iterable, Iterator, List, Optional, Union
+from dataclasses import dataclass, field
+from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Union
 
 import requests
 
@@ -42,9 +44,9 @@ from .exceptions import (
     HungerBridgeNotFound,
     HungerBridgeProtocolError,
 )
-from .transport import checkProtocol, errorFor
+from .transport import checkProtocol, errorFor, queryString
 
-__all__ = ["LogEvent", "Stream", "SseEvent", "parseSse", "splitLines", "historyParam"]
+__all__ = ["LogEvent", "GameEvent", "Stream", "EventStream", "SseEvent", "parseSse", "splitLines", "historyParam"]
 
 log = logging.getLogger("hungerbridge")
 
@@ -96,6 +98,35 @@ class LogEvent:
             )
         except (KeyError, TypeError, ValueError) as exc:
             raise HungerBridgeProtocolError(f"Malformed log event: {data!r}") from exc
+
+
+@dataclass(frozen=True)
+class GameEvent:
+    """Something that happened in the game. ``data`` has every field the server sent, for example
+    ``event.data["message"]`` of a ``player_chat``."""
+
+    seq: int
+    time: int
+    type: str
+    data: dict = field(hash=False)
+    epoch: str
+
+    @property
+    def id(self) -> str:
+        """The SSE event id, ``<epoch>.<seq>``."""
+        return f"{self.epoch}.{self.seq}"
+
+    @property
+    def player(self) -> Optional[str]:
+        """Name of the player it is about, if any."""
+        return (self.data.get("player") or {}).get("name")
+
+    @classmethod
+    def fromJson(cls, data: dict, epoch: str) -> "GameEvent":
+        try:
+            return cls(seq=int(data["seq"]), time=int(data["time"]), type=str(data["type"]), data=data, epoch=epoch)
+        except (KeyError, TypeError, ValueError) as exc:
+            raise HungerBridgeProtocolError(f"Malformed game event: {data!r}") from exc
 
 
 @dataclass(frozen=True)
@@ -175,7 +206,7 @@ def historyParam(history: Union[int, bool, None]) -> Optional[str]:
     raise ValueError(f"history must be a non-negative int, True or None, got {history!r}")
 
 
-HeadersProvider = Callable[[], Dict[str, str]]
+HeadersProvider = Callable[..., Dict[str, str]]
 
 
 class Stream:
@@ -194,18 +225,22 @@ class Stream:
     Use :meth:`hungerbridge.BridgeClient.openStream` to create one.
     """
 
+    path = "/server/stream"
+    #: For log messages and errors.
+    description = "log stream"
+
     def __init__(
         self,
         base_url: str,
         headers_provider: HeadersProvider,
         *,
-        on_event: Optional[Callable[[LogEvent], None]] = None,
-        on_history: Optional[Callable[[List[LogEvent]], None]] = None,
+        on_event: Optional[Callable[[Any], None]] = None,
+        on_history: Optional[Callable[[List[Any]], None]] = None,
         on_close: Optional[Callable[[Optional[BaseException]], None]] = None,
         connect_timeout: float = 5.0,
         session_factory: Callable[[], requests.Session] = requests.Session,
     ):
-        self.url = base_url.rstrip("/") + "/server/stream"
+        self.url = base_url.rstrip("/") + self.path
         self.headers_provider = headers_provider
         self.on_event = on_event
         self.on_history = on_history
@@ -276,6 +311,18 @@ class Stream:
         thread = self._thread
         return thread is not None and thread.is_alive()
 
+    # -- what differs per stream ----------------------------------------------------
+
+    def _params(self) -> Dict[str, str]:
+        """Query parameters of every connection."""
+        return {}
+
+    def _wants(self, event: str) -> bool:
+        return event == "log"
+
+    def _parse(self, data: dict, epoch: str) -> Any:
+        return LogEvent.fromJson(data, epoch)
+
     # -- worker ---------------------------------------------------------------------
 
     def _run(self, stop, history, reconnect, delay, max_delay) -> None:
@@ -289,7 +336,7 @@ class Stream:
                 except HungerBridgeError as exc:
                     self.last_error = exc
                 except Exception as exc:  # the connection broke while reading
-                    error = HungerBridgeConnectionError(f"HungerBridge log stream interrupted: {exc}")
+                    error = HungerBridgeConnectionError(f"HungerBridge {self.description} interrupted: {exc}")
                     error.__cause__ = exc
                     self.last_error = error
                 finally:
@@ -302,14 +349,14 @@ class Stream:
                 retry_after = getattr(self.last_error, "retry_after", None)
                 if isinstance(retry_after, int):
                     wait = max(wait, float(retry_after))
-                log.info("HungerBridge log stream reconnecting in %.1fs (%s)", wait, self.last_error or "server closed the stream")
+                log.info("HungerBridge %s reconnecting in %.1fs (%s)", self.description, wait, self.last_error or "server closed the stream")
                 stop.wait(wait)
         finally:
             with self._lock:
                 if self._stop is stop:
                     self._thread = None
             if self.last_error is not None and not stop.is_set():
-                log.warning("HungerBridge log stream stopped: %s", self.last_error)
+                log.warning("HungerBridge %s stopped: %s", self.description, self.last_error)
             if self.on_close is not None:
                 try:
                     self.on_close(None if stop.is_set() else self.last_error)
@@ -319,7 +366,10 @@ class Stream:
     def _streamOnce(self, stop: threading.Event, history: Optional[str]) -> bool:
         """One connection. Returns True if any event was received."""
         resuming = self.last_event_id is not None
-        query = f"history={history}" if history and not resuming else ""
+        params = self._params()
+        if history and not resuming:
+            params["history"] = history
+        query = queryString(params)
         headers = dict(self.headers_provider(query) if query else self.headers_provider())
         headers["Accept"] = "text/event-stream"
         if resuming:
@@ -330,7 +380,7 @@ class Stream:
                 response = session.get(f"{self.url}?{query}" if query else self.url, headers=headers, stream=True,
                                        timeout=(self.connect_timeout, READ_TIMEOUT))
             except requests.exceptions.RequestException as exc:
-                raise HungerBridgeConnectionError(f"Cannot open the HungerBridge log stream at {self.url}: {exc}") from exc
+                raise HungerBridgeConnectionError(f"Cannot open the HungerBridge {self.description} at {self.url}: {exc}") from exc
             self._response = response
             checkProtocol(response)
             if not response.ok:
@@ -339,11 +389,14 @@ class Stream:
         finally:
             session.close()
 
+    def _events(self, response: requests.Response) -> Iterator[SseEvent]:
+        return parseSse(splitLines(_iterRawChunks(response)))
+
     def _consume(self, stop: threading.Event, response: requests.Response, first: bool) -> bool:
-        replay: List[LogEvent] = []
+        replay: List[Any] = []
         ready = False
         received = False
-        for sse in parseSse(splitLines(_iterRawChunks(response))):
+        for sse in self._events(response):
             if stop.is_set():
                 break
             received = True
@@ -361,9 +414,9 @@ class Stream:
                         self._call(self.on_event, event)
                 replay = []
                 self._ready.set()
-            elif sse.event == "log":
+            elif self._wants(sse.event):
                 epoch = (sse.id or "").rpartition(".")[0] or self.epoch or ""
-                event = LogEvent.fromJson(data, epoch)
+                event = self._parse(data, epoch)
                 self.last_event_id = event.id
                 if ready:
                     self._call(self.on_event, event)
@@ -381,7 +434,7 @@ class Stream:
             self.last_event_id = f"{epoch}.{int(data['seq'])}"
         if data.get("gap"):
             self.gaps += 1
-            log.warning("HungerBridge log stream lost events while disconnected (the server could not replay them)")
+            log.warning("HungerBridge %s lost events while disconnected (the server could not replay them)", self.description)
 
     def _call(self, handler, value) -> None:
         if handler is None:
@@ -420,3 +473,31 @@ class Stream:
                 return
             except OSError:
                 continue
+
+
+class EventStream(Stream):
+    """A background connection to ``/server/events``: a :class:`Stream` whose events are
+    :class:`GameEvent`. ``types`` selects event types (default: all the token may see).
+
+    Use :meth:`hungerbridge.BridgeClient.openEventStream` to create one.
+    """
+
+    path = "/server/events"
+    description = "event stream"
+
+    def __init__(self, base_url: str, headers_provider: HeadersProvider, types: Optional[Iterable[str]] = None, **options: Any):
+        super().__init__(base_url, headers_provider, **options)
+        if isinstance(types, str):
+            types = [types]
+        self.types = None if types is None else tuple(types)
+        if self.types is not None and not self.types:
+            raise ValueError("types must name at least one event type, or be None for all")
+
+    def _params(self) -> Dict[str, str]:
+        return {} if self.types is None else {"types": ",".join(self.types)}
+
+    def _wants(self, event: str) -> bool:
+        return True
+
+    def _parse(self, data: dict, epoch: str) -> GameEvent:
+        return GameEvent.fromJson(data, epoch)
