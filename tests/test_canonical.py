@@ -3,7 +3,7 @@ import math
 
 import pytest
 
-from hungerbridge.canonical import canonicalBody, canonicalJson, normalizePath, quoteString
+from hungerbridge.canonical import canonicalBody, canonicalJson, canonicalQuery, normalizePath, quoteString
 
 
 def test_golden_canonical_vectors(vectors):
@@ -21,6 +21,12 @@ def test_canonical_output_is_a_fixed_point(vectors):
 def test_golden_path_vectors(vectors):
     for case in vectors["paths"]:
         assert normalizePath(case["input"]) == case["normalized"]
+
+
+def test_golden_query_vectors(vectors):
+    for case in vectors["query_signatures"]["cases"]:
+        assert canonicalQuery(case["query"]) == case["canonical_query"], case["name"]
+        assert canonicalQuery(case["canonical_query"]) == case["canonical_query"], case["name"]
 
 
 def test_non_bmp_uses_utf16_surrogates_regression():

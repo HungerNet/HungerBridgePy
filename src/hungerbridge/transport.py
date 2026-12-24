@@ -117,8 +117,8 @@ class Transport:
         self._last_request = 0.0
         self._throttle_lock = threading.Lock()
 
-    def authHeaders(self, method: str, path: str, payload: Any = None) -> dict:
-        return buildAuthHeaders(self.credentials, method, path, payload, base_headers=BASE_HEADERS)
+    def authHeaders(self, method: str, path: str, payload: Any = None, query: str = "") -> dict:
+        return buildAuthHeaders(self.credentials, method, path, payload, base_headers=BASE_HEADERS, query=query)
 
     def _throttle(self) -> None:
         if self.min_interval <= 0:

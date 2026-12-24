@@ -78,6 +78,10 @@ def sse_route(server, script):
     return state
 
 
+def noAuth(query=""):
+    return {}
+
+
 def test_history_then_ready_then_live(fake_server):
     release = threading.Event()
 
@@ -90,7 +94,7 @@ def test_history_then_ready_then_live(fake_server):
 
     sse_route(fake_server, script)
     histories, live = [], []
-    s = Stream(fake_server.url, dict, on_history=histories.append, on_event=live.append)
+    s = Stream(fake_server.url, noAuth, on_history=histories.append, on_event=live.append)
     s.connect(history=2, reconnect=False)
     assert s.waitUntilConnected(5)
     assert [messages(h) for h in histories] == [["old-1", "old-2"]] and live == []
@@ -110,7 +114,7 @@ def test_without_on_history_replayed_events_go_to_on_event(fake_server):
 
     sse_route(fake_server, script)
     live = []
-    s = Stream(fake_server.url, dict, on_event=live.append)
+    s = Stream(fake_server.url, noAuth, on_event=live.append)
     s.connect(history=True, reconnect=False)
     assert wait_for(lambda: messages(live) == ["old", "new"])
     assert "history=all" in fake_server.requests[0].path
@@ -133,7 +137,7 @@ def test_reconnect_resumes_after_the_last_event_exactly(fake_server):
 
     sse_route(fake_server, script)
     live = []
-    s = Stream(fake_server.url, dict, on_event=live.append)
+    s = Stream(fake_server.url, noAuth, on_event=live.append)
     s.connect(history=10, reconnect=True, reconnect_delay=0.05)
     assert wait_for(lambda: [e.seq for e in live] == [1, 2, 3, 4], timeout=5), [e.seq for e in live]
     assert messages(live) == ["same", "same", "same", "after"]

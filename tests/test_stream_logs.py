@@ -6,6 +6,7 @@ import time
 import pytest
 
 from hungerbridge import BridgeClient, HungerBridgeAuthError, LogEvent
+from hungerbridge.auth import sign, stringToSign
 
 from conftest import SECRET, sse_event, sse_ready
 
@@ -28,8 +29,13 @@ def test_history_then_live_events(client, fake_server):
     assert all(isinstance(e, LogEvent) for e in events)
     assert [e.message for e in events] == ["old-1", "old-2", "new"]
     assert str(events[2]).endswith("[CustomThread/CUSTOMLEVEL]: [CustomLogger] new")
-    assert "history=2" in fake_server.requests[0].path
-    assert fake_server.requests[0].headers["X-Auth-Id"] == "tok"
+    request = fake_server.requests[0]
+    path, _, query = request.path.partition("?")
+    assert query == "history=2" and request.headers["X-Auth-Id"] == "tok"
+    # The server refuses a query string that the signature doesn't cover.
+    message = stringToSign("GET", path, request.headers["X-Auth-Timestamp"], request.headers["X-Auth-Nonce"], "", query)
+    assert request.headers["X-Auth-Version"] == "2"
+    assert request.headers["X-Auth-Signature"] == sign(bytes.fromhex(SECRET), message)
 
 
 def test_timeout_ends_iteration_and_disconnects(client, fake_server):

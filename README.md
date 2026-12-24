@@ -150,8 +150,9 @@ Diagnostics (reconnects, gaps, retries) go to the standard `logging` logger `hun
 ## Protocol
 
 Requests are signed with HMAC-SHA256 over `METHOD\npath\ntimestamp\nnonce\ncanonical_json_body`
-(headers `X-Auth-Id`, `X-Auth-Timestamp`, `X-Auth-Nonce`, `X-Auth-Signature`). The canonical
-JSON rules are in `hungerbridge/canonical.py`; `tests/data/protocol-vectors.json` holds golden
+(headers `X-Auth-Id`, `X-Auth-Timestamp`, `X-Auth-Nonce`, `X-Auth-Signature`). A request with a
+query string (`history=` of the log stream) also signs that, with signature version 2, which needs
+HungerBridge 5-alpha.7 or newer. The canonical JSON and query rules are in `hungerbridge/canonical.py`; `tests/data/protocol-vectors.json` holds golden
 vectors shared with the Java server's tests. The full wire format is HungerBridge's
 [ENDPOINTS.md](https://github.com/HungerNet/HungerBridge/blob/main/ENDPOINTS.md).
 

@@ -5,6 +5,7 @@ from hungerbridge.auth import (
     HEADER_NONCE,
     HEADER_SIGNATURE,
     HEADER_TIMESTAMP,
+    HEADER_VERSION,
     Credentials,
     buildAuthHeaders,
     sign,
@@ -30,6 +31,23 @@ def test_build_headers_matches_vector(vectors):
     assert headers[HEADER_TIMESTAMP] == case["timestamp"]
     assert headers[HEADER_NONCE] == case["nonce"]
     assert headers[HEADER_SIGNATURE] == case["signature"]
+
+
+def test_query_signature_vectors(vectors):
+    secret = vectors["signatures"]["secret_hex"]
+    creds = Credentials(token_id="tok", token_secret=secret)
+    for case in vectors["query_signatures"]["cases"]:
+        msg = stringToSign(case["method"], case["path"], case["timestamp"], case["nonce"], case["body"], case["query"])
+        assert msg == case["string_to_sign"], case["name"]
+        assert sign(creds.key, msg) == case["signature"], case["name"]
+        if case["query"]:
+            headers = buildAuthHeaders(creds, "GET", case["path"], timestamp=case["timestamp"], nonce=case["nonce"], query=case["query"])
+            assert headers[HEADER_VERSION] == "2" and headers[HEADER_SIGNATURE] == case["signature"], case["name"]
+
+
+def test_requests_without_a_query_keep_signature_version_1():
+    creds = Credentials(token_id="tok", token_secret="00" * 32)
+    assert HEADER_VERSION not in buildAuthHeaders(creds, "GET", "/ping")
 
 
 def test_each_call_uses_a_fresh_nonce():

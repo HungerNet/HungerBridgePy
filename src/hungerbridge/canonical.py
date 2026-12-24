@@ -1,8 +1,8 @@
 """Canonical request encoding shared with the HungerBridge server.
 
 Everything in this module is part of the wire protocol: the output must match
-``com.hungerbridge.common.security.TokenManager`` (``canonicalizeJson`` and
-``normalizePath``) byte for byte, otherwise HMAC signatures will not verify.
+``com.hungerbridge.common.security.TokenManager`` (``canonicalizeJson``,
+``canonicalQuery`` and ``normalizePath``) byte for byte, otherwise HMAC signatures will not verify.
 
 Rules (unchanged in protocol v2):
 
@@ -15,6 +15,9 @@ Rules (unchanged in protocol v2):
 * Numbers are emitted with :func:`json.dumps`; the body that is *sent* is the
   canonical string itself, so the server canonicalizes the very same lexeme.
   NaN and infinities are not valid JSON and are rejected.
+* Query strings (signature version 2): each ``key=value`` percent-decoded (``+`` is a
+  literal plus), sorted by key then value, and encoded again with only the RFC 3986
+  unreserved characters left as they are.
 * Paths: query string and fragment removed, leading ``/`` enforced, trailing
   ``/`` removed (except for the root path).
 """
@@ -24,9 +27,9 @@ from __future__ import annotations
 import json
 import math
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import quote, unquote, urlparse
 
-__all__ = ["canonicalJson", "canonicalBody", "normalizePath", "quoteString"]
+__all__ = ["canonicalJson", "canonicalBody", "canonicalQuery", "normalizePath", "quoteString"]
 
 _SIMPLE_ESCAPES = {
     '"': '\\"',
@@ -99,6 +102,17 @@ def canonicalBody(payload: Any) -> str:
     if payload is None:
         return ""
     return canonicalJson(payload)
+
+
+def canonicalQuery(query: str) -> str:
+    """Canonical form of a raw query string (without ``?``), exactly like ``TokenManager.canonicalQuery``."""
+    pairs = []
+    for item in query.split("&"):
+        if item:
+            key, _, value = item.partition("=")
+            pairs.append((unquote(key), unquote(value)))
+    pairs.sort(key=lambda pair: (_utf16SortKey(pair[0]), _utf16SortKey(pair[1])))
+    return "&".join(f"{quote(key, safe='')}={quote(value, safe='')}" for key, value in pairs)
 
 
 def normalizePath(path: str | None) -> str:

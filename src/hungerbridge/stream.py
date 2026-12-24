@@ -318,16 +318,16 @@ class Stream:
 
     def _streamOnce(self, stop: threading.Event, history: Optional[str]) -> bool:
         """One connection. Returns True if any event was received."""
-        headers = dict(self.headers_provider())
-        headers["Accept"] = "text/event-stream"
         resuming = self.last_event_id is not None
+        query = f"history={history}" if history and not resuming else ""
+        headers = dict(self.headers_provider(query) if query else self.headers_provider())
+        headers["Accept"] = "text/event-stream"
         if resuming:
             headers["Last-Event-ID"] = self.last_event_id
-        params = {"history": history} if history and not resuming else None
         session = self._session_factory()
         try:
             try:
-                response = session.get(self.url, headers=headers, params=params, stream=True,
+                response = session.get(f"{self.url}?{query}" if query else self.url, headers=headers, stream=True,
                                        timeout=(self.connect_timeout, READ_TIMEOUT))
             except requests.exceptions.RequestException as exc:
                 raise HungerBridgeConnectionError(f"Cannot open the HungerBridge log stream at {self.url}: {exc}") from exc

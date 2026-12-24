@@ -297,7 +297,7 @@ class BridgeClient:
         """A new, independent :class:`Stream`; call ``.connect()`` on it."""
         return Stream(
             self.base,
-            lambda: self.transport.authHeaders("GET", "/server/stream"),
+            lambda query="": self.transport.authHeaders("GET", "/server/stream", query=query),
             on_event=on_event,
             on_history=on_history,
             on_close=on_close,
