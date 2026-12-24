@@ -1,6 +1,5 @@
 run: true
-version: '2-dev.2'
+version: '2-dev.3'
 description: |
-  - The package license is now GPL-3.0, matching the license file (the metadata said MIT)
-  - Documentation mentions NeoForge servers
-  - No functional changes
+  - The history of the log stream (`streamLogs(history=...)`, `connect(history=...)`) is requested with signature version 2, which also covers the query string. HungerBridge 5-alpha.8 and newer require it
+  - `history` needs HungerBridge 5-alpha.7 or newer; everything else works with every HungerBridge 5 version
