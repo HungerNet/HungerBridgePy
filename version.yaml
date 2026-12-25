@@ -1,10 +1,8 @@
 run: true
-version: '2-dev.6'
+version: '2-dev.7'
 description: |
-  Security fixes:
+  Security fix:
 
-  - A server that isn't HungerBridge, or somebody on the way to it, could fill the memory of your program with an endless response, a small compressed one that expands, or an endless stream. Responses of more than 8 MiB and events of more than 1 Mi characters are a `HungerBridgeProtocolError` now
-  - The password in an address like `https://user:password@host` was in `repr(client)`, in error messages and in the log
-  - The webhook example notified everybody in Discord when a line of the log had `@everyone` in it, and could print the address of the webhook. If you copied `07_error_relay.py`, copy it again
+  - `streamLogs()` and `streamEvents()` kept every event until your loop got to it. A loop slower than the server, for example during a flood of log lines, could fill the memory of your program. About 50,000 ordinary log lines can wait now. After that the oldest are left out, and a warning in the log says how many
 
-  Works with the same HungerBridge versions as 2-dev.5
+  Works with the same HungerBridge versions as 2-dev.6
