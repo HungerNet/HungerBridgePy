@@ -353,3 +353,54 @@ def test_connect_twice_starts_one_worker(fake_server):
     assert len(fake_server.requests) == 1
     hold.set()
     s.disconnect()
+
+
+def test_splitLines_refuses_an_endless_line():
+    def endless():
+        yield b"data: "
+        for _ in range(64):
+            yield b"A" * 4096
+    lines = splitLines(endless(), max_line=16384)
+    with pytest.raises(HungerBridgeProtocolError) as exc:
+        next(lines)
+    assert exc.value.code == "event_too_large"
+
+
+def test_splitLines_passes_many_short_lines_in_one_chunk():
+    chunk = ("data: x\n" * 10000).encode("utf-8")
+    lines = list(splitLines([chunk], max_line=1024))
+    assert lines.count("data: x") == 10000
+
+
+def test_an_event_of_endless_lines_is_refused():
+    with pytest.raises(HungerBridgeProtocolError) as exc:
+        list(parseSse(["data: " + "A" * 99] * 11, max_chars=1000))
+    assert exc.value.code == "event_too_large"
+    # the limit is for each event, not for the stream
+    assert len(list(parseSse((["data: " + "A" * 99] * 10 + [""]) * 5, max_chars=1000))) == 5
+
+
+def test_a_replay_without_an_end_is_refused(fake_server, monkeypatch):
+    monkeypatch.setattr("hungerbridge.stream.MAX_REPLAY_CHARS", 100_000)
+
+    def handler(h, rec):
+        h.start_chunked()
+        for seq in range(1, 201):
+            h.chunk(sse_event(seq, "x"))
+        h.end_chunked()
+
+    fake_server.route("GET", "/server/stream", handler)
+    closed = []
+    s = Stream(fake_server.url, lambda *a: {}, on_close=closed.append)
+    s.connect(True)
+    assert wait_for(lambda: closed)
+    assert closed[0].code == "replay_too_large"
+
+
+def test_an_endless_error_response_is_refused(fake_server, monkeypatch):
+    fake_server.json_route("GET", "/server/stream", {"ok": False, "message": "A" * (9 * 1024 * 1024)}, status=500)
+    closed = []
+    s = Stream(fake_server.url, lambda *a: {}, on_close=closed.append)
+    s.connect()
+    assert wait_for(lambda: closed)
+    assert closed[0].code == "response_too_large"

@@ -44,7 +44,7 @@ from .exceptions import (
     HungerBridgeNotFound,
     HungerBridgeProtocolError,
 )
-from .transport import MAX_RETRY_AFTER, checkProtocol, errorFor, queryString, withoutPassword
+from .transport import MAX_RETRY_AFTER, checkProtocol, errorFor, queryString, readCapped, withoutPassword
 
 __all__ = ["LogEvent", "GameEvent", "Stream", "EventStream", "SseEvent", "parseSse", "splitLines", "historyParam"]
 
@@ -52,6 +52,16 @@ log = logging.getLogger("hungerbridge")
 
 #: Errors that reconnecting cannot fix; the worker stops instead of retrying them forever.
 PERMANENT_ERRORS = (HungerBridgeAuthError, HungerBridgeForbidden, HungerBridgeNotFound, HungerBridgeProtocolError)
+
+#: The longest event, in characters. HungerBridge cuts a log message and its stack trace to 32 Ki
+#: characters each, so a longer event is not from HungerBridge and would only fill the memory.
+MAX_EVENT_CHARS = 1024 * 1024
+
+#: The longest replay before ``ready``, in characters with ``REPLAY_EVENT_CHARS`` added per event.
+#: HungerBridge keeps the last 1000 events and at most 8 Mi characters, which JSON can make 6 times
+#: as long.
+MAX_REPLAY_CHARS = 64 * 1024 * 1024
+REPLAY_EVENT_CHARS = 1024
 
 #: The server sends a keepalive every 15 s; a silent connection is considered dead after this.
 READ_TIMEOUT = 45.0
@@ -136,10 +146,12 @@ class SseEvent:
     id: Optional[str] = None
 
 
-def splitLines(chunks: Iterable[bytes]) -> Iterator[str]:
+def splitLines(chunks: Iterable[bytes], max_line: int = MAX_EVENT_CHARS) -> Iterator[str]:
     """Split a byte stream into SSE lines (CRLF, LF or CR terminated). Unlike
     ``str.splitlines`` this does not split on Unicode separators. A trailing line without
-    terminator is discarded, as the SSE specification requires."""
+    terminator is discarded, as the SSE specification requires.
+
+    Raises :class:`HungerBridgeProtocolError` for a line of more than ``max_line`` characters."""
     decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
     buf = ""
     for chunk in chunks:
@@ -154,20 +166,26 @@ def splitLines(chunks: Iterable[bytes]) -> Iterator[str]:
                 break  # possibly the first half of a CRLF split across chunks
             yield buf[: match.start()]
             buf = buf[match.end():]
+        if len(buf) > max_line:
+            raise HungerBridgeProtocolError(f"The server sent a line of more than {max_line} characters", code="event_too_large")
     buf += decoder.decode(b"", final=True)
     yield from _LINE_SPLIT.split(buf)[:-1]
 
 
-def parseSse(lines: Iterable[str]) -> Iterator[SseEvent]:
+def parseSse(lines: Iterable[str], max_chars: int = MAX_EVENT_CHARS) -> Iterator[SseEvent]:
     """Parse SSE lines into events (WHATWG rules: one leading space after the colon is
     removed, multiple ``data`` lines are joined with ``\\n``, comments are skipped, an event
-    without ``data`` is not dispatched, ``event`` defaults to ``message``)."""
+    without ``data`` is not dispatched, ``event`` defaults to ``message``).
+
+    Raises :class:`HungerBridgeProtocolError` for an event with more than ``max_chars`` characters."""
     event, data, event_id = None, None, None
+    size = 0
     for line in lines:
         if line == "":
             if data is not None:
                 yield SseEvent(event or "message", "\n".join(data), event_id)
             event, data, event_id = None, None, None
+            size = 0
             continue
         if line.startswith(":"):
             continue
@@ -175,7 +193,12 @@ def parseSse(lines: Iterable[str]) -> Iterator[SseEvent]:
         if sep and value.startswith(" "):
             value = value[1:]
         if name == "data":
-            data = (data or []) + [value]
+            size += len(value) + 1
+            if size > max_chars:
+                raise HungerBridgeProtocolError(f"The server sent an event of more than {max_chars} characters", code="event_too_large")
+            if data is None:
+                data = []
+            data.append(value)
         elif name == "event":
             event = value
         elif name == "id":
@@ -384,7 +407,7 @@ class Stream:
             self._response = response
             checkProtocol(response)
             if not response.ok:
-                raise errorFor(response)
+                raise errorFor(readCapped(response))
             return self._consume(stop, response, first=not resuming)
         finally:
             session.close()
@@ -394,6 +417,7 @@ class Stream:
 
     def _consume(self, stop: threading.Event, response: requests.Response, first: bool) -> bool:
         replay: List[Any] = []
+        replay_size = 0
         ready = False
         received = False
         for sse in self._events(response):
@@ -421,6 +445,9 @@ class Stream:
                 if ready:
                     self._call(self.on_event, event)
                 else:
+                    replay_size += len(sse.data) + REPLAY_EVENT_CHARS
+                    if replay_size > MAX_REPLAY_CHARS:
+                        raise HungerBridgeProtocolError("The server sent more past events than HungerBridge keeps", code="replay_too_large")
                     replay.append(event)
         return received
 

@@ -14,7 +14,7 @@ import requests
 from .auth import Credentials
 from .exceptions import HungerBridgeConnectionError, HungerBridgeProtocolError
 from .stream import EventStream, GameEvent, LogEvent, Stream
-from .transport import DEFAULT_TIMEOUT, Timeout, Transport, checkProtocol, errorFor, withoutPassword
+from .transport import DEFAULT_TIMEOUT, Timeout, Transport, checkProtocol, errorFor, readCapped, withoutPassword
 from .units import convertBytes
 
 __all__ = ["BridgeClient", "redeemPickup"]
@@ -51,7 +51,8 @@ def redeemPickup(pickup_url: str, *, timeout: Timeout = DEFAULT_TIMEOUT) -> Cred
 
 def _requestPickup(url: str, passkey: str, timeout: Timeout, **options: Any) -> requests.Response:
     try:
-        response = requests.get(url, timeout=timeout, allow_redirects=False, **options)
+        response = requests.get(url, timeout=timeout, allow_redirects=False, stream=True, **options)
+        readCapped(response)
     except requests.exceptions.RequestException as exc:
         # requests writes the whole URL into its errors, so the original is not chained either.
         text = str(exc).replace(passkey, "...")

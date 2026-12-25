@@ -12,7 +12,7 @@ Everything that goes wrong with a server is a `HungerBridgeError`:
 | `HungerBridgeForbidden` | 403, the policy lacks a permission, your address isn't allowed (`reason` `ip_not_allowed`, `ip_not_allowed_for_token`), or the command isn't (`command_not_allowed`) | no |
 | `HungerBridgeNotFound` | 404, a used or expired pickup, no such release | no |
 | `HungerBridgePlayerNotFound` | 404, a kind of `HungerBridgeNotFound`: the server doesn't know the player, or they are offline (`code`) | no |
-| `HungerBridgeProtocolError` | the server isn't HungerBridge 5.x, redirects to another address (`code` `redirect`), or sent something invalid | no |
+| `HungerBridgeProtocolError` | the server isn't HungerBridge 5.x, redirects to another address (`code` `redirect`), or sent something invalid or far too large (`response_too_large`, `event_too_large`, `replay_too_large`) | no |
 | `HungerBridgeError` | everything else, see `status` and `code` | depends |
 
 Invalid arguments (a secret that isn't 64 hex characters, an unknown TPS window or memory unit) are a

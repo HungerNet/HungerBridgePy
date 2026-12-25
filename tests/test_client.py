@@ -178,6 +178,13 @@ def test_redeem_pickup_errors(fake_server):
         redeemPickup(f"{fake_server.url}/pickup/old?passkey=pk")
 
 
+def test_redeem_pickup_refuses_an_endless_response(fake_server):
+    fake_server.json_route("GET", "/pickup/abc", {"ok": True, "token_id": "A" * (9 * 1024 * 1024), "token_secret": SECRET})
+    with pytest.raises(HungerBridgeProtocolError) as exc:
+        redeemPickup(f"{fake_server.url}/pickup/abc?passkey=pk")
+    assert exc.value.code == "response_too_large"
+
+
 def test_the_passkey_is_in_no_error(fake_server):
     # It can still be redeemed after most of them, and errors end up in logs and bug reports.
     passkey = "5ec2e7" * 8

@@ -26,7 +26,7 @@ from .exceptions import (
 )
 from .protocol import PROTOCOL_HEADER, PROTOCOL_VERSION
 
-__all__ = ["Transport", "DEFAULT_TIMEOUT", "Timeout", "errorFor", "parseRetryAfter", "queryString", "checkProtocol", "withoutPassword"]
+__all__ = ["Transport", "DEFAULT_TIMEOUT", "Timeout", "errorFor", "readCapped", "parseRetryAfter", "queryString", "checkProtocol", "withoutPassword"]
 
 log = logging.getLogger("hungerbridge")
 
@@ -38,6 +38,10 @@ DEFAULT_TIMEOUT: Tuple[float, float] = (5.0, 30.0)
 #: The longest ``Retry-After`` that is waited for. HungerBridge asks for a second or two; another
 #: server on the way could ask for any time.
 MAX_RETRY_AFTER = 60
+
+#: The largest response, in bytes after decompression. HungerBridge's are far smaller; another
+#: server, or a small compressed response that expands, could fill the memory.
+MAX_RESPONSE_BYTES = 8 * 1024 * 1024
 
 BASE_HEADERS = {"Content-Type": "application/json", "Accept": "application/json"}
 
@@ -68,6 +72,21 @@ def _jsonOrNone(response: requests.Response) -> Any:
         return response.json()
     except ValueError:
         return None
+
+
+def readCapped(response: requests.Response, limit: int = MAX_RESPONSE_BYTES) -> requests.Response:
+    """Read the body of a response that was requested with ``stream=True``, so that ``.json()``,
+    ``.text`` and ``.content`` work as usual. Raises :class:`HungerBridgeProtocolError` if it has
+    more than ``limit`` bytes after decompression."""
+    body = bytearray()
+    for chunk in response.iter_content(65536):
+        body += chunk
+        if len(body) > limit:
+            response.close()
+            raise HungerBridgeProtocolError(f"The server sent a response of more than {limit} bytes",
+                                            status=response.status_code, code="response_too_large")
+    response._content = bytes(body)
+    return response
 
 
 def errorFor(response: requests.Response) -> HungerBridgeError:
@@ -133,17 +152,21 @@ class Transport:
         retry_backoff: float = 1.0,
         min_interval: float = 0.0,
         timeout: Timeout = DEFAULT_TIMEOUT,
+        max_response_bytes: int = MAX_RESPONSE_BYTES,
         session: Optional[requests.Session] = None,
         sleep: Callable[[float], None] = time.sleep,
     ):
         if max_retries < 0:
             raise ValueError("max_retries must be 0 or more")
+        if max_response_bytes <= 0:
+            raise ValueError("max_response_bytes must be more than 0")
         self.base_url = base_url.rstrip("/")
         self.credentials = credentials
         self.max_retries = int(max_retries)
         self.retry_backoff = float(retry_backoff)
         self.min_interval = float(min_interval)
         self.timeout = timeout
+        self.max_response_bytes = int(max_response_bytes)
         self.session = session or requests.Session()
         self._sleep = sleep
         self._last_request = 0.0
@@ -183,11 +206,15 @@ class Transport:
             self._throttle()
             headers = self.authHeaders(method, full_path, payload if body is not None else None, query)
             try:
-                response = self.session.request(method, url, headers=headers, data=body, timeout=self.timeout, allow_redirects=False)
+                response = self.session.request(method, url, headers=headers, data=body, timeout=self.timeout, allow_redirects=False, stream=True)
             except requests.exceptions.Timeout as exc:
                 raise HungerBridgeConnectionError(f"HungerBridge did not answer in time: {method} {full_path}") from exc
             except requests.exceptions.RequestException as exc:
                 raise HungerBridgeConnectionError(f"Cannot reach HungerBridge at {withoutPassword(self.base_url)}: {exc}") from exc
+            try:
+                readCapped(response, self.max_response_bytes)
+            except requests.exceptions.RequestException as exc:
+                raise HungerBridgeConnectionError(f"HungerBridge stopped sending a reply: {exc}") from exc
             checkProtocol(response)
             if not response.ok:
                 error = errorFor(response)

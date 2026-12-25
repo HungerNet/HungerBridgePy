@@ -157,3 +157,63 @@ def test_min_interval_throttles(fake_server):
 def test_negative_retries_rejected(fake_server):
     with pytest.raises(ValueError):
         make(fake_server, max_retries=-1)
+
+
+def test_oversized_response_is_refused(fake_server):
+    fake_server.json_route("GET", "/big", {"ok": True, "pad": "A" * 5000})
+    t, _ = make(fake_server, max_response_bytes=1024)
+    with pytest.raises(HungerBridgeProtocolError) as exc:
+        t.get("big")
+    assert exc.value.code == "response_too_large"
+
+
+def test_oversized_response_without_length_is_refused_while_reading(fake_server):
+    def handler(h, rec):
+        h.send_response(200)
+        h.send_header("Content-Type", "application/json")
+        h.send_header("X-HungerBridge-Protocol", "2")
+        h.send_header("Transfer-Encoding", "chunked")
+        h.end_headers()
+        blob = b'{"ok":true,"pad":"' + b"A" * 2000
+        for _ in range(8):
+            h.wfile.write(b"%x\r\n%s\r\n" % (len(blob), blob))
+            h.wfile.flush()
+        h.wfile.write(b"0\r\n\r\n")
+        h.wfile.flush()
+    fake_server.route("GET", "/chunked-big", handler)
+    t, _ = make(fake_server, max_response_bytes=1024)
+    with pytest.raises(HungerBridgeProtocolError) as exc:
+        t.get("chunked-big")
+    assert exc.value.code == "response_too_large"
+
+
+def test_gzip_bomb_is_refused_by_decompressed_size(fake_server):
+    import gzip
+    payload = b'{"ok":true,"pad":"' + b"A" * (512 * 1024) + b'"}'
+    gz = gzip.compress(payload)
+    assert len(gz) < 4096
+
+    def handler(h, rec):
+        h.send_response(200)
+        h.send_header("Content-Type", "application/json")
+        h.send_header("X-HungerBridge-Protocol", "2")
+        h.send_header("Content-Encoding", "gzip")
+        h.send_header("Content-Length", str(len(gz)))
+        h.end_headers()
+        h.wfile.write(gz)
+    fake_server.route("GET", "/bomb", handler)
+    t, _ = make(fake_server, max_response_bytes=4096)
+    with pytest.raises(HungerBridgeProtocolError) as exc:
+        t.get("bomb")
+    assert exc.value.code == "response_too_large"
+
+
+def test_response_under_the_cap_is_returned_normally(fake_server):
+    fake_server.json_route("GET", "/ok", {"ok": True, "n": 5, "pad": "x" * 500})
+    t, _ = make(fake_server, max_response_bytes=64 * 1024)
+    assert t.get("ok") == {"ok": True, "n": 5, "pad": "x" * 500}
+
+
+def test_zero_max_response_bytes_rejected(fake_server):
+    with pytest.raises(ValueError):
+        make(fake_server, max_response_bytes=0)
