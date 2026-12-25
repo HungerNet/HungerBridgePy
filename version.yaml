@@ -1,8 +1,10 @@
 run: true
-version: '2-dev.4'
+version: '2-dev.5'
 description: |
-  - Game events: `streamEvents()` and `openEventStream()` tell you about joins, leaves, chat, deaths, advancements, low TPS and what tokens do
-  - Players: `getPlayerInfo()`, `messagePlayer()`, `kickPlayer()`, `banPlayer()`, `pardonPlayer()`, `getWhitelist()`, `whitelistAdd()`, `whitelistRemove()` and `setWhitelist()`, with the new error `HungerBridgePlayerNotFound`
-  - `getStatus()` returns TPS, tick time, players and memory in one request
-  - `getTokenInfo()` also returns the limits of the token's policy
-  - The new methods need HungerBridge 5-alpha.10 or newer; everything else works with every HungerBridge 5 version
+  Security fixes:
+
+  - Redirects are not followed any more. A signed request, or the passkey of a pickup link, went to whatever address a redirect named. If a proxy redirects from `http://` to `https://`, use the `https://` address
+  - The passkey of a pickup link is sent as a header, so it isn't in the access log of a proxy, and it is in no error message or traceback
+  - A `Retry-After` of more than a minute is not waited for, and an invalid one no longer raises an `OverflowError`
+
+  Works with the same HungerBridge versions as 2-dev.4
