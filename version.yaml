@@ -1,10 +1,10 @@
 run: true
-version: '2-dev.5'
+version: '2-dev.6'
 description: |
   Security fixes:
 
-  - Redirects are not followed any more. A signed request, or the passkey of a pickup link, went to whatever address a redirect named. If a proxy redirects from `http://` to `https://`, use the `https://` address
-  - The passkey of a pickup link is sent as a header, so it isn't in the access log of a proxy, and it is in no error message or traceback
-  - A `Retry-After` of more than a minute is not waited for, and an invalid one no longer raises an `OverflowError`
+  - A server that isn't HungerBridge, or somebody on the way to it, could fill the memory of your program with an endless response, a small compressed one that expands, or an endless stream. Responses of more than 8 MiB and events of more than 1 Mi characters are a `HungerBridgeProtocolError` now
+  - The password in an address like `https://user:password@host` was in `repr(client)`, in error messages and in the log
+  - The webhook example notified everybody in Discord when a line of the log had `@everyone` in it, and could print the address of the webhook. If you copied `07_error_relay.py`, copy it again
 
-  Works with the same HungerBridge versions as 2-dev.4
+  Works with the same HungerBridge versions as 2-dev.5
