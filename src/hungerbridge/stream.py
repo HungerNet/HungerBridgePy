@@ -44,7 +44,7 @@ from .exceptions import (
     HungerBridgeNotFound,
     HungerBridgeProtocolError,
 )
-from .transport import MAX_RETRY_AFTER, checkProtocol, errorFor, queryString
+from .transport import MAX_RETRY_AFTER, checkProtocol, errorFor, queryString, withoutPassword
 
 __all__ = ["LogEvent", "GameEvent", "Stream", "EventStream", "SseEvent", "parseSse", "splitLines", "historyParam"]
 
@@ -380,7 +380,7 @@ class Stream:
                 response = session.get(f"{self.url}?{query}" if query else self.url, headers=headers, stream=True,
                                        timeout=(self.connect_timeout, READ_TIMEOUT), allow_redirects=False)
             except requests.exceptions.RequestException as exc:
-                raise HungerBridgeConnectionError(f"Cannot open the HungerBridge {self.description} at {self.url}: {exc}") from exc
+                raise HungerBridgeConnectionError(f"Cannot open the HungerBridge {self.description} at {withoutPassword(self.url)}: {exc}") from exc
             self._response = response
             checkProtocol(response)
             if not response.ok:

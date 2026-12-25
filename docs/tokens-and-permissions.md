@@ -87,7 +87,8 @@ policies:
 > **`server.run` is full control of the server.** It can run `op` and `stop`, whatever else the policy
 > says. Give it only to programs that need it. `server.*` includes neither `server.run` nor
 > `server.stop` (HungerBridge 5-alpha.8 and newer), and `players.*` only reads; list the others by name.
-> What it reads includes where a player is (`players.info`), and `events.*` includes the chat.
+> What it reads includes where a player is (`players.info`), and `events.*` includes the chat. `server.stream` is
+> the whole console, with the chat and the IP addresses of the players.
 
 A policy can also limit its tokens (HungerBridge 5-alpha.10 and newer):
 

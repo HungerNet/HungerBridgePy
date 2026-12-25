@@ -144,6 +144,18 @@ def test_error_relay(example, client, server):
         script.main(client, send=batches.append, interval=0.5)
 
 
+def test_error_relay_to_a_webhook(example, client, server, monkeypatch, capsys):
+    script = example("07_error_relay")
+    monkeypatch.setenv("WEBHOOK_URL", f"{server.url}/hook/5ec2e7")
+    for status in (200, 404):
+        stream(server, sse_event(1, "@everyone", level="ERROR"))
+        server.json_route("POST", "/hook/5ec2e7", {}, status=status)
+        script.main(client, interval=0.5, batches=1)
+    posted = [r.json() for r in server.requests if r.method == "POST"]
+    assert len(posted) == 2 and all("@everyone" in p["content"] and p["allowed_mentions"] == {"parse": []} for p in posted)
+    assert capsys.readouterr().out == "could not send 1 error(s): HTTPError\n"
+
+
 def test_async_dashboard(example, client, server, capsys):
     script = example("08_async_dashboard")
     stream(server, sse_event(1, "hello"))

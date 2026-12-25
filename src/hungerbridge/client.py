@@ -14,7 +14,7 @@ import requests
 from .auth import Credentials
 from .exceptions import HungerBridgeConnectionError, HungerBridgeProtocolError
 from .stream import EventStream, GameEvent, LogEvent, Stream
-from .transport import DEFAULT_TIMEOUT, Timeout, Transport, checkProtocol, errorFor
+from .transport import DEFAULT_TIMEOUT, Timeout, Transport, checkProtocol, errorFor, withoutPassword
 from .units import convertBytes
 
 __all__ = ["BridgeClient", "redeemPickup"]
@@ -55,7 +55,7 @@ def _requestPickup(url: str, passkey: str, timeout: Timeout, **options: Any) -> 
     except requests.exceptions.RequestException as exc:
         # requests writes the whole URL into its errors, so the original is not chained either.
         text = str(exc).replace(passkey, "...")
-        raise HungerBridgeConnectionError(f"Cannot reach HungerBridge at {url}: {text}") from None
+        raise HungerBridgeConnectionError(f"Cannot reach HungerBridge at {withoutPassword(url)}: {text}") from None
     checkProtocol(response)
     return response
 
@@ -92,14 +92,14 @@ class BridgeClient:
         session: Optional[requests.Session] = None,
     ):
         if not isinstance(url, str) or not url.startswith(("http://", "https://")):
-            raise ValueError(f"url must start with http:// or https://, got {url!r}")
+            raise ValueError(f"url must start with http:// or https://, got {withoutPassword(str(url))!r}")
         self.base = url.rstrip("/")
         self.credentials = Credentials(token_id=token_id, token_secret=token_secret)
         self.transport = Transport(self.base, self.credentials, max_retries=max_retries, retry_backoff=retry_backoff,
                                    min_interval=min_interval, timeout=timeout, session=session)
 
     def __repr__(self) -> str:
-        return f"<BridgeClient {self.base} token={self.credentials.token_id!r}>"
+        return f"<BridgeClient {withoutPassword(self.base)} token={self.credentials.token_id!r}>"
 
     @classmethod
     def fromPickup(cls, pickup_url: str, **options: Any) -> "BridgeClient":

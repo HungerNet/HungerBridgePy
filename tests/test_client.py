@@ -192,6 +192,25 @@ def test_the_passkey_is_in_no_error(fake_server):
     assert [r.path.partition("?")[0] for r in fake_server.requests] == ["/pickup/redirect", "/pickup/hangs-up", "/pickup/hangs-up"]
 
 
+def test_the_password_in_a_url_is_in_no_text(fake_server, caplog):
+    # With it, requests signs in to a proxy in front of HungerBridge. Errors end up in logs and bug reports.
+    token = {"token_id": "tok", "token_secret": SECRET}
+    here, nowhere = fake_server.url.replace("//", "//me:5ec@2e7@"), "http://me:5ec@2e7@127.0.0.1:9"
+    client = BridgeClient(here, **token)
+    fake_server.json_route("GET", "/ping", {"ok": True})
+    assert client.isOk() and fake_server.requests[0].headers["Authorization"] == "Basic bWU6NWVjQDJlNw=="
+    fake_server.json_route("GET", "/ping", {}, status=302, headers={"Location": "/login"}, protocol=None)
+    texts = [repr(client)]
+    for call in (client.isOk, BridgeClient(nowhere, **token).isOk, lambda: next(BridgeClient(nowhere, **token).streamLogs(reconnect=False)),
+                 lambda: redeemPickup(nowhere + "/pickup/x?passkey=a"), lambda: BridgeClient(nowhere[7:], **token)):
+        with pytest.raises((HungerBridgeError, ValueError)) as info:
+            call()
+        texts.append("".join(traceback.format_exception(info.type, info.value, info.tb)))
+    texts += caplog.messages
+    assert not [text for text in texts if "2e7" in text]
+    assert len([text for text in texts if "127.0.0.1" in text]) == len(texts) == 7
+
+
 def test_status(client, fake_server):
     mib = 1024 * 1024
     fake_server.json_route("GET", "/server/status", {

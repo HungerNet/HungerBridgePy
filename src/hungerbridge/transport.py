@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import math
+import re
 import threading
 import time
 from typing import Any, Callable, Dict, Optional, Tuple, Union
@@ -25,7 +26,7 @@ from .exceptions import (
 )
 from .protocol import PROTOCOL_HEADER, PROTOCOL_VERSION
 
-__all__ = ["Transport", "DEFAULT_TIMEOUT", "Timeout", "errorFor", "parseRetryAfter", "queryString", "checkProtocol"]
+__all__ = ["Transport", "DEFAULT_TIMEOUT", "Timeout", "errorFor", "parseRetryAfter", "queryString", "checkProtocol", "withoutPassword"]
 
 log = logging.getLogger("hungerbridge")
 
@@ -86,6 +87,11 @@ def errorFor(response: requests.Response) -> HungerBridgeError:
     return cls(message, **kwargs)
 
 
+def withoutPassword(url: str) -> str:
+    """``url`` as it is shown. With ``user:password@`` in it, ``requests`` signs in to a proxy in front of HungerBridge."""
+    return re.sub(r"^(\w+://)?[^/?#]*@", r"\1", url)
+
+
 def checkProtocol(response: requests.Response) -> None:
     """Raise :class:`HungerBridgeProtocolError` unless the server speaks :data:`PROTOCOL_VERSION`.
 
@@ -95,8 +101,8 @@ def checkProtocol(response: requests.Response) -> None:
     if response.is_redirect:
         target = urlsplit(urljoin(response.url, response.headers["Location"]))
         raise HungerBridgeProtocolError(
-            f"The server answered with a redirect to {target.scheme}://{target.netloc}{target.path}, which is not "
-            f"followed. If HungerBridge is there, use that address.",
+            f"The server answered with a redirect to {withoutPassword(f'{target.scheme}://{target.netloc}{target.path}')}, "
+            f"which is not followed. If HungerBridge is there, use that address.",
             status=response.status_code,
             code="redirect",
         )
@@ -181,7 +187,7 @@ class Transport:
             except requests.exceptions.Timeout as exc:
                 raise HungerBridgeConnectionError(f"HungerBridge did not answer in time: {method} {full_path}") from exc
             except requests.exceptions.RequestException as exc:
-                raise HungerBridgeConnectionError(f"Cannot reach HungerBridge at {self.base_url}: {exc}") from exc
+                raise HungerBridgeConnectionError(f"Cannot reach HungerBridge at {withoutPassword(self.base_url)}: {exc}") from exc
             checkProtocol(response)
             if not response.ok:
                 error = errorFor(response)
