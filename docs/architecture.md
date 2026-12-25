@@ -69,7 +69,7 @@ both repositories share. [Tutorial 12](tutorials/internals/12-raw-protocol.md) b
 - `PERMANENT_ERRORS` end the loop, everything else is retried with a growing, slightly random delay.
 - `disconnect()` closes the socket from outside, because the worker is blocked in a read most of the time.
 
-`BridgeClient.streamLogs()` is a `Stream` whose callbacks fill a queue.
+`BridgeClient.streamLogs()` is a `Stream` whose callbacks fill a queue. When the queue is full, the oldest events are dropped.
 
 ## Compatibility
 

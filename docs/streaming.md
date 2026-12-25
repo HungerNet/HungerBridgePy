@@ -110,6 +110,13 @@ revoked token), `HungerBridgeForbidden`, `HungerBridgeNotFound` and `HungerBridg
 
 A token can have 16 streams at the same time.
 
+## Slow programs
+
+While the loop over `streamLogs()` or `streamEvents()` is busy, new events wait in memory. There is room for
+64 million characters, which is about 50,000 ordinary log lines. A program that falls further behind loses the
+oldest events: a warning in the log of `hungerbridge` says how many, at most once a minute. Hand slow work to
+another thread if that happens.
+
 ## Async
 
 There is no native asyncio client. [Tutorial 08](tutorials/bots/08-going-async.md) connects a stream to

@@ -3,21 +3,25 @@
 from __future__ import annotations
 
 import json
-import queue
+import logging
+import threading
 import time
+from collections import deque
 from datetime import timedelta
-from typing import Any, Callable, Iterable, Iterator, List, Optional, Union
+from typing import Any, Callable, Deque, Iterable, Iterator, List, Optional, Tuple, Union
 from urllib.parse import parse_qs, urlparse
 
 import requests
 
 from .auth import Credentials
 from .exceptions import HungerBridgeConnectionError, HungerBridgeProtocolError
-from .stream import EventStream, GameEvent, LogEvent, Stream
+from .stream import MAX_REPLAY_CHARS, REPLAY_EVENT_CHARS, EventStream, GameEvent, LogEvent, Stream
 from .transport import DEFAULT_TIMEOUT, Timeout, Transport, checkProtocol, errorFor, readCapped, withoutPassword
 from .units import convertBytes
 
 __all__ = ["BridgeClient", "redeemPickup"]
+
+log = logging.getLogger("hungerbridge")
 
 _TPS_FIELDS = {"current": "tps", "1m": "tps_1m", "5m": "tps_5m", "15m": "tps_15m"}
 _MEMORY_FIELDS = ("heap_used", "heap_committed", "heap_max", "nonheap_used", "nonheap_committed", "nonheap_max",
@@ -406,6 +410,9 @@ class BridgeClient:
         the stream (unless ``reconnect``), or by raising the error that ended the stream.
         Leaving the loop disconnects. ``str(event)`` is the console line.
 
+        Events wait in memory while the loop is busy. If it falls tens of thousands behind, the
+        oldest are left out, and the log says how many.
+
         Example::
 
             for event in client.streamLogs(history=20):
@@ -456,26 +463,21 @@ class BridgeClient:
 
     @staticmethod
     def _iterate(open_stream: Callable[..., Stream], history: Union[int, bool, None], timeout: Optional[float], reconnect: bool) -> Iterator[Any]:
-        items: "queue.Queue[Any]" = queue.Queue()
-        finished = object()
+        backlog = _Backlog()
 
         def onHistory(events):
             for event in events:
-                items.put(event)
+                backlog.put(event)
 
-        stream = open_stream(on_event=items.put, on_history=onHistory, on_close=lambda error: items.put((finished, error)))
+        stream = open_stream(on_event=backlog.put, on_history=onHistory, on_close=backlog.close)
+        backlog.description = stream.description
         stream.connect(history, reconnect=reconnect)
         try:
             while True:
-                try:
-                    item = items.get(timeout=timeout)
-                except queue.Empty:
+                event = backlog.get(timeout)
+                if event is None:
                     return
-                if isinstance(item, tuple) and item and item[0] is finished:
-                    if item[1] is not None:
-                        raise item[1]
-                    return
-                yield item
+                yield event
         finally:
             stream.disconnect()
 
@@ -484,3 +486,61 @@ class BridgeClient:
 
     def __exit__(self, *exc) -> None:
         self.close()
+
+
+class _Backlog:
+    """The events that an iterator has not got to yet. A loop that is slower than the server would
+    fill the memory, so the oldest events are dropped then."""
+
+    #: Room for the longest replay, so ``history`` is never cut.
+    MAX_CHARS = MAX_REPLAY_CHARS
+    #: Seconds between two warnings.
+    WARN_EVERY = 60.0
+
+    def __init__(self) -> None:
+        self.description = "stream"
+        self.dropped = 0
+        self._events: Deque[Tuple[Any, int]] = deque()
+        self._chars = 0
+        self._closed = False
+        self._error: Optional[BaseException] = None
+        self._changed = threading.Condition()
+        self._reported = 0
+        self._reported_at: Optional[float] = None
+
+    def put(self, event: Any) -> None:
+        size = len(repr(event)) + REPLAY_EVENT_CHARS
+        with self._changed:
+            self._events.append((event, size))
+            self._chars += size
+            while self._chars > self.MAX_CHARS and len(self._events) > 1:
+                self._chars -= self._events.popleft()[1]
+                self.dropped += 1
+            dropped = self.dropped
+            now = time.monotonic()
+            warn = dropped > self._reported and (self._reported_at is None or now - self._reported_at >= self.WARN_EVERY)
+            if warn:
+                self._reported, self._reported_at = dropped, now
+            self._changed.notify()
+        if warn:
+            log.warning("HungerBridge %s: the program reads events more slowly than they arrive, %d of the oldest left out so far",
+                        self.description, dropped)
+
+    def close(self, error: Optional[BaseException]) -> None:
+        with self._changed:
+            self._closed = True
+            self._error = error
+            self._changed.notify()
+
+    def get(self, timeout: Optional[float]) -> Any:
+        """The next event. ``None`` when none arrives within ``timeout`` seconds or the stream has
+        ended; raises the error that ended it."""
+        with self._changed:
+            self._changed.wait_for(lambda: self._events or self._closed, timeout)
+            if self._events:
+                event, size = self._events.popleft()
+                self._chars -= size
+                return event
+            if self._error is not None:
+                raise self._error
+            return None
