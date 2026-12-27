@@ -31,6 +31,7 @@ from hungerbridge import (
     BridgeClient,
     HungerBridgeAuthError,
     HungerBridgeError,
+    HungerBridgeForbidden,
     HungerBridgeNotFound,
     HungerBridgePlayerNotFound,
     HungerBridgeRateLimit,
@@ -92,6 +93,19 @@ def management(client, spec):
             pytest.skip("the server has no /server/status: it is older than 5-alpha.10")
 
 
+@pytest.fixture(scope="module")
+def token_endpoints(client, spec):
+    """For what HungerBridge 5-beta.1 added. With HB_OPENAPI it has to be there if that describes it."""
+    if spec is not None:
+        if "/auth/tokens" not in spec.document["paths"]:
+            pytest.skip("HB_OPENAPI has no /auth/tokens: it is older than 5-beta.1")
+        return
+    try:
+        client.listTokens()
+    except HungerBridgeNotFound:
+        pytest.skip("the server has no /auth/tokens: it is older than 5-beta.1")
+
+
 class Collector:
     """A connected stream collecting every live event (``open``: ``client.openEventStream`` for game events)."""
 
@@ -121,6 +135,68 @@ def test_auth_check(client):
     info = client.getTokenInfo()
     assert info["token_id"] == client.credentials.token_id
     assert isinstance(info["permissions"], list) and info["permissions"]
+
+
+@pytest.mark.usefixtures("token_endpoints")
+def test_created_tokens_have_no_more_than_their_creator(client):
+    def use(token):
+        return BridgeClient(client.base, token_id=token.token_id, token_secret=token.token_secret, max_retries=5, retry_backoff=0.5)
+
+    token = client.createToken(["server.ping", "tokens.create"], timedelta(minutes=2))
+    assert abs(token.expiry - time.time() - 120) < 120
+    child = use(token)
+    assert child.isOk() and child.getTokenInfo()["permissions"] == ["server.ping", "tokens.create"]
+    assert child.getTokenInfo()["policy_id"] == client.getTokenInfo()["policy_id"]
+    with pytest.raises(HungerBridgeForbidden):
+        child.getUptime()
+    for permissions, expires_in, reason in ((["*"], 60, "permission_not_held"), (["server.*"], 60, "permission_not_held"),
+                                            (["server.ping"], 0, "expiry_too_late"), (["server.ping"], 3600, "expiry_too_late")):
+        with pytest.raises(HungerBridgeForbidden) as info:
+            child.createToken(permissions, expires_in)
+        assert info.value.reason == reason
+    grandchild = child.createToken(["server.ping"])
+    assert grandchild.expiry <= token.expiry and use(grandchild).isOk()
+    with pytest.raises(HungerBridgeError) as info:
+        client.createToken(["no.such.node"], 60)
+    assert info.value.status == 400
+
+
+@pytest.mark.usefixtures("token_endpoints")
+def test_a_token_manages_itself_and_those_it_created(client):
+    def use(token):
+        return BridgeClient(client.base, token_id=token.token_id, token_secret=token.token_secret, max_retries=5, retry_backoff=0.5)
+
+    nodes = ["tokens.create", "tokens.list", "tokens.rotate", "tokens.revoke", "server.ping"]
+    manager = use(client.createToken(nodes, 300, name="live test"))
+    own = manager.credentials.token_id
+    try:
+        assert [t["name"] for t in client.listTokens() if t["token_id"] == own] == ["live test"]
+        assert manager.listTokens() == []
+        child = manager.createToken(["server.ping"])
+        assert [(t["token_id"], t["created_by"], t["status"]) for t in manager.listTokens()] == [(child.token_id, own, "active")]
+        rotated = manager.rotateToken(child.token_id)
+        assert rotated.token_id == child.token_id and rotated.expiry == child.expiry and use(rotated).isOk()
+        with pytest.raises(HungerBridgeAuthError):
+            use(child).isOk()
+        assert manager.revokeToken(child.token_id) is True and manager.revokeToken(child.token_id) is False
+        with pytest.raises(HungerBridgeForbidden) as info:
+            manager.rotateToken(child.token_id)
+        assert info.value.reason == "token_not_active"
+        manager.removeToken(child.token_id)
+        for action in (manager.rotateToken, manager.revokeToken, manager.removeToken):
+            for other in (child.token_id, client.credentials.token_id):
+                with pytest.raises(HungerBridgeNotFound) as missing:
+                    action(other)
+                assert missing.value.reason == "token_not_found"
+        old = manager.credentials
+        assert manager.rotateToken() == manager.credentials != old
+        assert manager.isOk()
+        with pytest.raises(HungerBridgeAuthError):
+            use(old).isOk()
+    finally:
+        client.removeToken(own)
+    with pytest.raises(HungerBridgeAuthError):
+        manager.isOk()
 
 
 def test_ping_and_clock(client):

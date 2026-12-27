@@ -9,3 +9,4 @@ build/
 
 # The token that the examples store (examples/bridge.py)
 hungerbridge.json
+*.token.json

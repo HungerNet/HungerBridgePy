@@ -9,8 +9,8 @@ Everything that goes wrong with a server is a `HungerBridgeError`:
 | `HungerBridgeConnectionError` | the server (or Modrinth) can't be reached, or didn't answer in time | yes, later |
 | `HungerBridgeRateLimit` | 429, still too many requests after all retries. See `retry_after` (seconds) | yes, later |
 | `HungerBridgeAuthError` | 401, see `reason` below | no |
-| `HungerBridgeForbidden` | 403, the policy lacks a permission, your address isn't allowed (`reason` `ip_not_allowed`, `ip_not_allowed_for_token`), or the command isn't (`command_not_allowed`) | no |
-| `HungerBridgeNotFound` | 404, a used or expired pickup, no such release | no |
+| `HungerBridgeForbidden` | 403, the policy lacks a permission, your address isn't allowed (`reason` `ip_not_allowed`, `ip_not_allowed_for_token`), the command isn't (`command_not_allowed`), or `createToken()` asked for too much (`permission_not_held`, `expiry_too_late`, `too_many_tokens`), or `rotateToken()` for an ended token (`token_not_active`) | no |
+| `HungerBridgeNotFound` | 404, a used or expired pickup, no such release, or a token that yours did not create (`token_not_found`) | no |
 | `HungerBridgePlayerNotFound` | 404, a kind of `HungerBridgeNotFound`: the server doesn't know the player, or they are offline (`code`) | no |
 | `HungerBridgeProtocolError` | the server isn't HungerBridge 5.x, redirects to another address (`code` `redirect`), or sent something invalid or far too large (`response_too_large`, `event_too_large`, `replay_too_large`) | no |
 | `HungerBridgeError` | everything else, see `status` and `code` | depends |
@@ -45,8 +45,8 @@ Reasons of `HungerBridgeAuthError`:
 
 | `reason` | Fix |
 | --- | --- |
-| `invalid_credentials` | wrong token id or secret; also after `/hb token rotate` |
-| `token_expired`, `token_revoked` | create or rotate the token |
+| `invalid_credentials` | wrong token id or secret; also after `/hb token rotate` or `remove` |
+| `token_expired`, `token_revoked` | create or rotate the token. One from `createToken()` is also revoked with the token that created it |
 | `timestamp_out_of_range` | the clocks are more than 5 minutes apart (`skew-seconds`); synchronise them |
 | `nonce_replay` | a request arrived twice, usually because a proxy repeats requests |
 | `query_not_signed` | update this library to 2-dev.3 or newer |
@@ -59,7 +59,8 @@ it does anything, so repeating it is always safe. If the server asks to wait for
 error at once.
 
 A lost connection is **not** retried, because the library can't know whether your command ran. Repeat reads
-as you like; think first before you repeat `runCommand()`. Log streams are the exception, they
+as you like; think first before you repeat `runCommand()`. After `rotateToken()` for your own token the new secret may be lost, see
+[tutorial 14](tutorials/internals/14-managing-tokens.md#step-4-your-own-secret). Log streams are the exception, they
 [reconnect by themselves](streaming.md#reconnects).
 
 ## Rate limits

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import threading
 import time
 from collections import deque
@@ -13,7 +14,7 @@ from urllib.parse import parse_qs, urlparse
 
 import requests
 
-from .auth import Credentials
+from .auth import Credentials, MintedToken
 from .exceptions import HungerBridgeConnectionError, HungerBridgeProtocolError
 from .stream import MAX_REPLAY_CHARS, REPLAY_EVENT_CHARS, EventStream, GameEvent, LogEvent, Stream
 from .transport import DEFAULT_TIMEOUT, Timeout, Transport, checkProtocol, errorFor, readCapped, withoutPassword
@@ -147,6 +148,84 @@ class BridgeClient:
         resp = self._get("auth/check")
         return {key: resp.get(key) for key in
                 ("token_id", "policy_id", "permissions", "expiry", "allowed_ips", "rate_limit", "allowed_commands")}
+
+    def createToken(self, permissions: Iterable[str], expires_in: Union[int, timedelta, None] = None, *,
+                    name: Optional[str] = None) -> MintedToken:
+        """Create a token for another program, which can never do more than this one.
+
+        ``permissions`` are nodes that this token has, such as ``["players.list", "world.*"]``.
+        ``expires_in`` is seconds or a ``timedelta``, 0 = never. By default the token lasts a day,
+        or as long as this one if that is less. ``name`` says what it is for in :meth:`listTokens` and on the
+        console (at most 64 letters, digits, ``_``, ``.``, ``-`` and spaces).
+
+        The new token has the limits of this token's policy, shares its rate limit, and stops
+        working when this one is revoked, removed or gets a new secret. The server keeps no copy
+        of the secret, so store what this returns.
+
+        Raises:
+            HungerBridgeForbidden: this token lacks ``tokens.create``, or ``reason`` is
+                ``permission_not_held``, ``expiry_too_late`` or ``too_many_tokens``.
+
+        Example::
+
+            token = client.createToken(["players.list"], timedelta(hours=1))
+            reader = BridgeClient(client.base, token_id=token.token_id, token_secret=token.token_secret)
+        """
+        if isinstance(permissions, str):
+            raise TypeError("permissions must be a list of permission nodes, not one string")
+        if isinstance(expires_in, timedelta):
+            if expires_in <= timedelta(0):
+                raise ValueError("expires_in must be positive; use 0 for a token that never expires")
+            expires_in = math.ceil(expires_in.total_seconds())  # rounded down, half a second would mean never
+        payload: dict = {"permissions": list(permissions)}
+        if expires_in is not None:
+            payload["expiry_seconds"] = expires_in
+        if name is not None:
+            payload["name"] = name
+        return self._minted(self._post("auth/tokens", payload))
+
+    def listTokens(self) -> List[dict]:
+        """The tokens that this one created, and those that they did, oldest first: ``token_id``, ``name``
+        (or ``None``), ``created_by``, ``created_at`` and ``expiry`` (unix seconds, 0 = never), ``status``
+        (``active``, ``revoked`` or ``expired``) and effective ``permissions``. Never their secrets."""
+        return list(self._get("auth/tokens")["tokens"])
+
+    def rotateToken(self, token_id: Optional[str] = None) -> MintedToken:
+        """Give this token, or one from :meth:`listTokens`, a new secret. The old one stops working at once,
+        and so do the tokens that it created. Permissions and expiry stay.
+
+        **Store what this returns**: the server shows the secret only once. When a client rotates its own token
+        (the default), it uses the new secret from then on, also in its streams. If the answer gets lost on the
+        way (:class:`HungerBridgeConnectionError`), only ``/hb token rotate`` on the server console helps. Don't
+        use the client in other threads meanwhile, or their requests can fail.
+
+        Raises:
+            HungerBridgeNotFound: this token did not create one with that id.
+            HungerBridgeForbidden: it lacks ``tokens.rotate``, or ``reason`` is ``token_not_active``.
+        """
+        own = self.credentials.token_id
+        token = self._minted(self._post("auth/tokens/rotate", {"token_id": own if token_id is None else token_id}))
+        if token.token_id == own:
+            self.credentials = self.transport.credentials = token
+        return token
+
+    def revokeToken(self, token_id: str) -> bool:
+        """End a token from :meth:`listTokens`, or this one, and those that it created. It stays in the list.
+        False if it was revoked already. Errors are as for :meth:`rotateToken`, with ``tokens.revoke``."""
+        return self._post("auth/tokens/revoke", {"token_id": token_id})["changed"]
+
+    def removeToken(self, token_id: str) -> None:
+        """Like :meth:`revokeToken`, and delete the token."""
+        self._post("auth/tokens/remove", {"token_id": token_id})
+
+    @staticmethod
+    def _minted(resp: dict) -> MintedToken:
+        try:
+            return MintedToken(token_id=resp["token_id"], token_secret=resp["token_secret"],
+                               permissions=tuple(resp["permissions"]), expiry=resp["expiry"])
+        except (KeyError, TypeError, ValueError):
+            # Not chained: the original could show the response, which has a secret in it.
+            raise HungerBridgeProtocolError("The response did not contain a valid token") from None
 
     # -- server metadata ------------------------------------------------------------
 

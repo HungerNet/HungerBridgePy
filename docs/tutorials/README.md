@@ -1,6 +1,6 @@
 # HungerBridgePy tutorials
 
-Twelve tutorials in three tracks. Each one builds a small, complete program and then explains the part
+Fourteen tutorials in three tracks. Each one builds a small, complete program and then explains the part
 of the library that makes it work. Work through them in order: every tutorial uses what the previous ones
 introduced. The [reference guides](../README.md#reference-guides) list every method; the tutorials teach how the
 pieces fit together.
@@ -10,8 +10,8 @@ Track 1: the basics             Track 2: building bots          Track 3: under t
 
 01 First script                 06 Watchdog                     11 Testing your bot
 02 Remote console       ──►     07 Error relay          ──►     12 The raw protocol
-03 Health report                08 Going async
-04 Console watcher              09 Updating HungerBridge
+03 Health report                08 Going async                  13 Tokens for other programs
+04 Console watcher              09 Updating HungerBridge        14 Managing tokens
 05 Logging from your bot        10 Capstone: community bot
 ```
 
@@ -43,6 +43,8 @@ Programs that run for weeks have to survive restarts, network problems and bad d
 | --- | --- | --- | --- |
 | 11 | [Testing your bot](internals/11-testing-your-bot.md) | tests for the community bot | testing without a Minecraft server |
 | 12 | [The raw protocol](internals/12-raw-protocol.md) | a client from scratch | signatures, Server-Sent Events |
+| 13 | [Tokens for other programs](internals/13-tokens-for-other-programs.md) | a script that hands out short-lived tokens | `createToken()`, least privilege |
+| 14 | [Managing tokens](internals/14-managing-tokens.md) | a tool that lists, rotates and revokes them | `listTokens()`, `rotateToken()`, replacing your own secret |
 
 ## Conventions used in the tutorials
 

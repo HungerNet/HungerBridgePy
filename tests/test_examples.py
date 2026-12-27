@@ -229,6 +229,49 @@ def test_raw_protocol(example, server):
         assert h["X-Auth-Version"] == "2" and h["X-Auth-Signature"] == sign(bytes.fromhex(SECRET), message)
 
 
+def test_create_token(example, client, server, tmp_path, capsys):
+    script, path = example("13_create_token"), tmp_path / "other.token.json"
+    server.json_route("POST", "/auth/tokens", {"ok": True, "token_id": "new", "token_secret": "cd" * 32,
+                                               "permissions": ["players.list"], "expiry": 1_700_000_000})
+    script.main(client, path, 1.5, ["players.list"])
+    assert sent(server, "/auth/tokens") == [{"permissions": ["players.list"], "expiry_seconds": 5400, "name": "other.token.json"}]
+    stored = example("bridge").connect(path)
+    assert (stored.base, stored.credentials.token_id, stored.credentials.token_secret) == (client.base, "new", "cd" * 32)
+    out = capsys.readouterr().out
+    assert "token new for players.list until" in out and "cdcd" not in out
+    server.json_route("POST", "/auth/tokens", {"ok": False, "error": "forbidden", "message": "no", "reason": "permission_not_held"}, status=403)
+    with pytest.raises(SystemExit, match="permission_not_held"):
+        script.main(client, path, 1, ["*"])
+
+
+def test_manage_tokens(example, client, server, tmp_path, monkeypatch, capsys):
+    script, bridge = example("14_manage_tokens"), example("bridge")
+    own, other = tmp_path / "own.json", tmp_path / "other.json"
+    monkeypatch.setattr(bridge, "TOKEN_FILE", own)
+    server.json_route("GET", "/auth/tokens", {"ok": True, "tokens": [
+        {"token_id": "abc", "name": "dashboard", "created_by": "tok", "created_at": 1_700_000_000, "expiry": 0, "status": "active",
+         "permissions": ["players.list"]}]})
+    server.route("POST", "/auth/tokens/rotate", lambda h, r: h.send_json(200, {
+        "ok": True, "token_id": r.json()["token_id"], "token_secret": "cd" * 32, "permissions": [], "expiry": 0, "also_ended": 0}))
+    for action in ("revoke", "remove"):
+        server.json_route("POST", f"/auth/tokens/{action}", {"ok": True, "changed": True, "token_id": "abc", "also_ended": 0})
+    script.main(client, ["list"])
+    assert "abc  active   never" in (out := capsys.readouterr().out) and "dashboard" in out
+    script.main(client, ["rotate", "abc", str(other)])
+    assert bridge.connect(other).credentials.token_id == "abc" and not own.exists()
+    script.main(client, ["revoke", "abc"])
+    script.main(client, ["remove", "abc"])
+    script.main(client, ["rotate-own"])
+    assert (bridge.connect(own).credentials.token_id, bridge.connect(own).credentials.token_secret) == ("tok", "cd" * 32)
+    assert "cdcd" not in capsys.readouterr().out
+    for args in ([], ["rotate", "abc"], ["revoke"]):
+        with pytest.raises(SystemExit, match="Usage"):
+            script.main(client, args)
+    server.json_route("POST", "/auth/tokens/revoke", {"ok": False, "error": "not_found", "message": "no", "reason": "token_not_found"}, status=404)
+    with pytest.raises(SystemExit, match="token_not_found"):
+        script.main(client, ["revoke", "somebody"])
+
+
 @pytest.mark.parametrize("tutorial", TUTORIALS, ids=lambda path: path.stem)
 def test_tutorial_shows_the_example(tutorial):
     """The complete program of a tutorial is the linked example without its docstring."""

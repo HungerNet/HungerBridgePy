@@ -30,5 +30,7 @@ scripts use it.
 | [community_bot.py](community_bot.py) | a complete bot | chat messages, log lines | 10 |
 | [test_community_bot.py](test_community_bot.py) | testing a bot without a server | no | 11 |
 | [12_raw_protocol.py](12_raw_protocol.py) | the protocol without the library | a log line | 12 |
+| [13_create_token.py](13_create_token.py) | a token for another program | **a new token** | 13 |
+| [14_manage_tokens.py](14_manage_tokens.py) | listing, rotating and ending tokens | **tokens** | 14 |
 
 `tests/test_examples.py` runs all of them against a fake server.

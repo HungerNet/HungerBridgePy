@@ -44,7 +44,7 @@ keyword arguments and validates them (`ValueError` otherwise).
 
 ## Documentation
 
-- **[Tutorials](https://github.com/HungerNet/HungerBridgePy/blob/main/docs/tutorials/README.md)**: 12 tutorials in
+- **[Tutorials](https://github.com/HungerNet/HungerBridgePy/blob/main/docs/tutorials/README.md)**: 14 tutorials in
   three tracks (the basics, building bots, under the hood)
 - **[Reference guides](https://github.com/HungerNet/HungerBridgePy/blob/main/docs/README.md)**: getting started, tokens and
   permissions, commands, metrics, players, logging, streaming, game events, releases, errors
@@ -57,6 +57,10 @@ keyword arguments and validates them (`ValueError` otherwise).
 |---|---|---|
 | `isOk()`, `getServerTime()`, `getPing()` | `GET /ping` | bool, epoch ms, RTT ms |
 | `getTokenInfo()` | `GET /auth/check` | `token_id`, `policy_id`, `permissions`, `expiry`, limits |
+| `createToken(permissions, expires_in=None, *, name=None)` | `POST /auth/tokens` | `MintedToken`: `token_id`, `token_secret`, `permissions`, `expiry` |
+| `listTokens()` | `GET /auth/tokens` | list of dicts |
+| `rotateToken(token_id=None)` | `POST /auth/tokens/rotate` | `MintedToken` with the new secret; by default for the client's own token |
+| `revokeToken(token_id)`, `removeToken(token_id)` | `POST /auth/tokens/revoke`, `/auth/tokens/remove` | bool / |
 | `getServerMeta()`, `getPlatform()`, `getMinecraftVersion()`, `getBridgeVersion()` | `GET /server/meta` | dict / str |
 | `getStatus(unit='mib')` | `GET /server/status` | TPS, tick time, players and memory in one request |
 | `getPlayers()`, `getPlayerCount()`, `getMaxPlayers()`, `getPlayerStats()` | `GET /players/list` | names, counts |
@@ -119,6 +123,22 @@ for event in client.streamEvents(["player_join", "player_chat"]):
 See [Game events](https://github.com/HungerNet/HungerBridgePy/blob/main/docs/events.md) and
 [Players](https://github.com/HungerNet/HungerBridgePy/blob/main/docs/players.md). These, `getStatus()` and the limits in
 `getTokenInfo()` need HungerBridge 5-alpha.10 or newer.
+
+### Tokens for other programs
+
+```python
+token = client.createToken(["players.list"], timedelta(hours=1), name="reader")
+reader = BridgeClient(client.base, token_id=token.token_id, token_secret=token.token_secret)
+
+client.listTokens()                      # what it created
+client.rotateToken(token.token_id)       # a new secret for reader
+client.revokeToken(token.token_id)       # or removeToken()
+client.rotateToken()                     # a new secret for client: store client.credentials
+```
+
+The new token can never do more than yours and stops working when yours does. A client can manage only its own token and
+those that go back to it. This needs the permissions `tokens.create`, `tokens.list`, `tokens.rotate` and `tokens.revoke`, and HungerBridge 5-beta.1 or newer, see
+[Tokens and permissions](https://github.com/HungerNet/HungerBridgePy/blob/main/docs/tokens-and-permissions.md#create-tokens-from-your-program).
 
 ### Log streaming
 

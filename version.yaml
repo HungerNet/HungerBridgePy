@@ -1,8 +1,10 @@
 run: true
-version: '2-dev.7'
+version: '2-alpha.1'
 description: |
-  Security fix:
+  First alpha of 2.0. New, with HungerBridge 5-beta.1 or newer:
 
-  - `streamLogs()` and `streamEvents()` kept every event until your loop got to it. A loop slower than the server, for example during a flood of log lines, could fill the memory of your program. About 50,000 ordinary log lines can wait now. After that the oldest are left out, and a warning in the log says how many
+  - `createToken()` creates a token for another program, which can never do more than yours
+  - `listTokens()`, `rotateToken()`, `revokeToken()` and `removeToken()` manage your token and those that it created
+  - Two new tutorials: tokens for other programs, and managing tokens
 
-  Works with the same HungerBridge versions as 2-dev.6
+  Everything else works with the same HungerBridge versions as 2-dev.7

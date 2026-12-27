@@ -11,6 +11,7 @@ from hungerbridge import (
     BridgeClient,
     Credentials,
     HungerBridgeError,
+    HungerBridgeForbidden,
     HungerBridgeNotFound,
     HungerBridgePlayerNotFound,
     HungerBridgeProtocolError,
@@ -100,6 +101,69 @@ def test_meta_world_and_system(client, fake_server):
     assert client.getUptime() == 1234
     assert client.getTokenInfo() == {"token_id": "tok", "policy_id": "admin", "permissions": ["*"], "expiry": 0,
                                      "allowed_ips": ["10.0.0.0/8"], "rate_limit": {"burst": 5, "rps": 2}, "allowed_commands": None}
+
+
+def test_create_token(client, fake_server):
+    fake_server.json_route("POST", "/auth/tokens", {"ok": True, "token_id": "new", "token_secret": SECRET,
+                                                    "permissions": ["players.list"], "expiry": 1700003600})
+    token = client.createToken(["players.list"], timedelta(hours=1))
+    assert isinstance(token, Credentials) and (token.token_id, token.token_secret) == ("new", SECRET)
+    assert (token.permissions, token.expiry) == (("players.list",), 1700003600)
+    assert SECRET not in repr(token)
+    client.createToken(iter(["world.*"]))
+    client.createToken(["world.*"], 0)
+    client.createToken(["world.*"], timedelta(milliseconds=500))
+    assert [r.json() for r in fake_server.requests] == [
+        {"permissions": ["players.list"], "expiry_seconds": 3600}, {"permissions": ["world.*"]},
+        {"permissions": ["world.*"], "expiry_seconds": 0}, {"permissions": ["world.*"], "expiry_seconds": 1}]
+
+
+def test_manage_tokens(client, fake_server):
+    listed = {"token_id": "a", "name": None, "created_by": "tok", "created_at": 1, "expiry": 0, "status": "active", "permissions": []}
+    fake_server.json_route("GET", "/auth/tokens", {"ok": True, "tokens": [listed]})
+    fake_server.json_route("POST", "/auth/tokens/revoke", {"ok": True, "changed": False, "token_id": "a", "also_ended": 0})
+    fake_server.json_route("POST", "/auth/tokens/remove", {"ok": True, "changed": True, "token_id": "a", "also_ended": 0})
+    fake_server.json_route("POST", "/auth/tokens", {"ok": True, "token_id": "a", "token_secret": SECRET, "permissions": [], "expiry": 0})
+    assert client.listTokens() == [listed]
+    assert client.revokeToken("a") is False and client.removeToken("a") is None
+    client.createToken(["world.*"], name="dashboard")
+    assert [r.json() for r in fake_server.requests[1:]] == [{"token_id": "a"}, {"token_id": "a"}, {"permissions": ["world.*"], "name": "dashboard"}]
+
+
+def test_a_client_goes_on_with_its_own_new_secret(client, fake_server):
+    new = "cd" * 32
+
+    def rotate(h, rec):
+        h.send_json(200, {"ok": True, "token_id": rec.json()["token_id"], "token_secret": new, "permissions": ["*"], "expiry": 0, "also_ended": 0})
+
+    fake_server.route("POST", "/auth/tokens/rotate", rotate)
+    fake_server.json_route("GET", "/ping", {"ok": True, "server_time": 1})
+    stream = client.openStream()
+    assert client.rotateToken("other").token_secret == new
+    assert client.credentials.token_secret == SECRET, "the secret of another token replaced its own"
+    assert client.rotateToken() == client.credentials and client.credentials.token_id == "tok"
+    client.isOk()
+    sent = fake_server.requests[-1].headers
+    message = stringToSign("GET", "/ping", sent["X-Auth-Timestamp"], sent["X-Auth-Nonce"], "")
+    assert sent["X-Auth-Signature"] == sign(bytes.fromhex(new), message)
+    assert stream is not None and client.transport.credentials.token_secret == new
+
+
+def test_create_token_errors(client, fake_server):
+    for expires_in in (timedelta(0), timedelta(seconds=-1)):
+        with pytest.raises(ValueError, match="positive"):
+            client.createToken(["players.list"], expires_in)
+    with pytest.raises(TypeError, match="not one string"):
+        client.createToken("players.list")
+    assert not fake_server.requests
+    fake_server.json_route("POST", "/auth/tokens", {"ok": False, "error": "forbidden", "message": "no", "reason": "permission_not_held"}, status=403)
+    with pytest.raises(HungerBridgeForbidden) as info:
+        client.createToken(["server.run"])
+    assert info.value.reason == "permission_not_held"
+    fake_server.json_route("POST", "/auth/tokens", {"ok": True, "token_id": "new", "token_secret": SECRET + "00", "permissions": [], "expiry": 0})
+    with pytest.raises(HungerBridgeProtocolError) as info:
+        client.createToken(["server.run"])
+    assert SECRET not in "".join(traceback.format_exception(info.value))
 
 
 def test_run_command_wire_format_and_suppression_default(client, fake_server):

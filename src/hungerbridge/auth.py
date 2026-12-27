@@ -19,7 +19,7 @@ import re
 import time
 import uuid
 from dataclasses import dataclass, field
-from typing import Any, Mapping, Optional, Union
+from typing import Any, Mapping, Optional, Tuple, Union
 
 from .canonical import canonicalBody, canonicalQuery, normalizePath
 
@@ -30,6 +30,7 @@ __all__ = [
     "HEADER_SIGNATURE",
     "HEADER_VERSION",
     "Credentials",
+    "MintedToken",
     "stringToSign",
     "sign",
     "buildAuthHeaders",
@@ -66,6 +67,15 @@ class Credentials:
     @property
     def key(self) -> bytes:
         return bytes.fromhex(self.token_secret)
+
+
+@dataclass(frozen=True)
+class MintedToken(Credentials):
+    """The :class:`Credentials` that :meth:`BridgeClient.createToken` and :meth:`BridgeClient.rotateToken` return, with what they are good for:
+    ``permissions``, and ``expiry`` (unix seconds, 0 = never)."""
+
+    permissions: Tuple[str, ...] = ()
+    expiry: int = 0
 
 
 def stringToSign(method: str, path: str, timestamp: str, nonce: str, body: str, query: Optional[str] = None) -> str:

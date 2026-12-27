@@ -9,7 +9,7 @@ try:
 except PackageNotFoundError:  # running from a checkout
     __version__ = "0.0.0"
 
-from .auth import Credentials  # noqa: E402
+from .auth import Credentials, MintedToken  # noqa: E402
 from .client import BridgeClient, redeemPickup  # noqa: E402
 from .exceptions import (  # noqa: E402
     HungerBridgeAuthError,
@@ -28,6 +28,7 @@ from .stream import EventStream, GameEvent, LogEvent, Stream  # noqa: E402
 __all__ = [
     "BridgeClient",
     "Credentials",
+    "MintedToken",
     "redeemPickup",
     "Stream",
     "LogEvent",

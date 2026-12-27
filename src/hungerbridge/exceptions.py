@@ -67,11 +67,15 @@ class HungerBridgeForbidden(HungerBridgeError):
 
     * ``ip_not_allowed``: ``security.yaml`` does not allow the client's address;
     * ``ip_not_allowed_for_token``: the token's policy does not allow it;
-    * ``command_not_allowed``: the policy's ``allowed-commands`` does not list the command."""
+    * ``command_not_allowed``: the policy's ``allowed-commands`` does not list the command;
+    * ``permission_not_held``, ``expiry_too_late``: ``createToken()`` asked for more than the token has itself;
+    * ``too_many_tokens``: 100 tokens created by it, or by the token it comes from, are in use;
+    * ``token_not_active``: ``rotateToken()`` for a revoked or expired token."""
 
 
 class HungerBridgeNotFound(HungerBridgeError):
-    """HTTP 404: unknown endpoint or pickup; also a release that does not exist."""
+    """HTTP 404: unknown endpoint or pickup; also a release that does not exist, or a token that
+    this one did not create (``reason == "token_not_found"``)."""
 
 
 class HungerBridgePlayerNotFound(HungerBridgeNotFound):
