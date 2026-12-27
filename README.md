@@ -31,6 +31,7 @@ client = BridgeClient.fromPickup("http://127.0.0.1:1913/pickup/<uuid>?passkey=<h
 print(client.credentials.token_id)           # store token_id and token_secret
 # later:
 client = BridgeClient("http://127.0.0.1:1913", token_id="my-bot", token_secret="<64 hex chars>")
+client = BridgeClient.fromEnv()              # or from HB_URL, HB_TOKEN_ID and HB_TOKEN_SECRET
 
 print(client.getServerMeta())                # platform, minecraft_version, bridge_version, port, protocol_version
 print(client.getTPS("1m"), client.getMSPT(), client.getPlayers())
@@ -41,6 +42,15 @@ client.log(message="example message", level="CUSTOMLEVEL", thread="CustomThread"
 
 The token id and secret are always two separate values; the constructor takes them as
 keyword arguments and validates them (`ValueError` otherwise).
+
+`AsyncBridgeClient` has the same methods for asyncio:
+
+```python
+async with AsyncBridgeClient.fromEnv() as client:
+    tps, players = await asyncio.gather(client.getTPS(), client.getPlayers())
+    async for event in client.streamEvents(["player_join"]):
+        await client.messagePlayer(event.player, "Welcome!")
+```
 
 ## Documentation
 
@@ -56,10 +66,11 @@ keyword arguments and validates them (`ValueError` otherwise).
 | Method | Endpoint | Returns |
 |---|---|---|
 | `isOk()`, `getServerTime()`, `getPing()` | `GET /ping` | bool, epoch ms, RTT ms |
-| `getTokenInfo()` | `GET /auth/check` | `token_id`, `policy_id`, `permissions`, `expiry`, limits |
-| `createToken(permissions, expires_in=None, *, name=None)` | `POST /auth/tokens` | `MintedToken`: `token_id`, `token_secret`, `permissions`, `expiry` |
+| `getTokenInfo()` | `GET /auth/check` | `token_id`, `policy_id`, `permissions`, `expiry`, limits, `usage` |
+| `createToken(permissions, expires_in=None, *, name=None, rate_limit=None, request_id=None)` | `POST /auth/tokens` | `MintedToken`: `token_id`, `token_secret`, `permissions`, `expiry` |
 | `listTokens()` | `GET /auth/tokens` | list of dicts |
-| `rotateToken(token_id=None)` | `POST /auth/tokens/rotate` | `MintedToken` with the new secret; by default for the client's own token |
+| `updateToken(token_id, *, permissions=None, expires_in=None, name=None, rate_limit=None)` | `POST /auth/tokens/update` | dict, as in the list |
+| `rotateToken(token_id=None, *, overlap=None)` | `POST /auth/tokens/rotate` | `MintedToken` with the new secret; by default for the client's own token |
 | `revokeToken(token_id)`, `removeToken(token_id)` | `POST /auth/tokens/revoke`, `/auth/tokens/remove` | bool / |
 | `getServerMeta()`, `getPlatform()`, `getMinecraftVersion()`, `getBridgeVersion()` | `GET /server/meta` | dict / str |
 | `getStatus(unit='mib')` | `GET /server/status` | TPS, tick time, players and memory in one request |
@@ -68,6 +79,7 @@ keyword arguments and validates them (`ValueError` otherwise).
 | `messagePlayer(player, message)`, `kickPlayer(player, reason=None)` | `POST /players/message`, `/players/kick` | |
 | `banPlayer(player, reason=None, duration=None, *, uuid=None)`, `pardonPlayer(player)` | `POST /players/ban`, `/players/pardon` | dict / bool |
 | `getWhitelist()`, `whitelistAdd(player, *, uuid=None)`, `whitelistRemove(player)`, `setWhitelist(enabled)` | `/players/whitelist` | dict / bool |
+| `getHiddenPlayers()`, `hidePlayer(player, *, uuid=None)`, `showPlayer(player)` | `/players/hidden` | list / bool |
 | `getTPS(window='current'\|'1m'\|'5m'\|'15m')`, `getTPSStats()` | `GET /world/tps` | float, `-1` if unavailable |
 | `getMSPT()` | `GET /world/mspt` | float |
 | `getWorldTime()`, `getWorldTimeInfo()`, `getWorldWeather()` | `GET /world/time`, `/world/weather` | tick of day / dict / `clear`/`rain`/`thunder` |
@@ -82,11 +94,13 @@ keyword arguments and validates them (`ValueError` otherwise).
 | `streamEvents(types=None, history=None, *, timeout=None, reconnect=True)` | `GET /server/events` | iterator of `GameEvent` |
 | `openEventStream(types=None, *, on_event, on_history, on_close)` | `GET /server/events` | `EventStream` |
 | `BridgeClient.fromPickup(url, **options)`, `redeemPickup(url)` | `GET /pickup/<id>` | client / `Credentials` |
+| `BridgeClient.fromEnv(prefix="HB_", **options)` | | client |
+| `client.rate_limit` | headers of the last answer | `RateLimit`: `limit`, `remaining`, `reset` (seconds), or `None` |
 | `findRelease(minecraft_version, loader, *, version=None)` | Modrinth | `BridgeRelease` |
 
 Constructor options: `max_retries` (after HTTP 429, default 2), `retry_backoff` (seconds),
 `min_interval` (seconds between requests), `timeout` (seconds or `(connect, read)`, default
-`(5, 30)`), `session`.
+`(5, 30)`), `session`, `cache_seconds` (use the answers to reads again for that long, default 0 = off).
 
 ### Commands
 
@@ -137,7 +151,8 @@ client.rotateToken()                     # a new secret for client: store client
 ```
 
 The new token can never do more than yours and stops working when yours does. A client can manage only its own token and
-those that go back to it. This needs the permissions `tokens.create`, `tokens.list`, `tokens.rotate` and `tokens.revoke`, and HungerBridge 5-beta.1 or newer, see
+those that go back to it. `updateToken()`, `rate_limit=`, `request_id=`, `overlap=`, `client.rate_limit` and hidden players need HungerBridge
+5-beta.2 or newer. The others need the permissions `tokens.create`, `tokens.list`, `tokens.rotate` and `tokens.revoke`, and HungerBridge 5-beta.1, see
 [Tokens and permissions](https://github.com/HungerNet/HungerBridgePy/blob/main/docs/tokens-and-permissions.md#create-tokens-from-your-program).
 
 ### Log streaming
@@ -191,7 +206,7 @@ All errors derive from `HungerBridgeError` (`.status`, `.code`, `.reason`, `.bod
 `HungerBridgeAuthError` (401; `reason` is `invalid_credentials`, `timestamp_out_of_range`,
 `nonce_replay`, `token_revoked`, `token_expired`, `missing_credentials`),
 `HungerBridgeForbidden` (403), `HungerBridgeNotFound` (404), `HungerBridgeRateLimit` (429,
-`.retry_after`), `HungerBridgeConnectionError` (unreachable/timeout) and
+`.retry_after`, `.rate_limit`), `HungerBridgeConnectionError` (unreachable/timeout) and
 `HungerBridgeProtocolError` (the server speaks another protocol version, or sent invalid data).
 
 Diagnostics (reconnects, gaps, retries) go to the standard `logging` logger `hungerbridge`.
@@ -210,7 +225,9 @@ vectors shared with the Java server's tests. The full wire format is HungerBridg
 | Module | Responsibility |
 |---|---|
 | `client.py` | `BridgeClient`, `redeemPickup()` |
+| `aio.py` | `AsyncBridgeClient` |
 | `transport.py` | HTTP session, timeouts, throttling, 429 retry, protocol check, error mapping |
+| `cache.py` | answers kept for `cache_seconds` |
 | `auth.py` | `Credentials`, HMAC signing |
 | `canonical.py` | canonical JSON + path normalization (wire format) |
 | `stream.py` | SSE parser, `LogEvent`, `Stream` |

@@ -43,9 +43,11 @@ class HungerBridgeError(Exception):
 
 
 class HungerBridgeRateLimit(HungerBridgeError):
-    """HTTP 429. ``retry_after`` is the server's ``Retry-After`` hint in seconds, if any."""
+    """HTTP 429. ``retry_after`` is the server's ``Retry-After`` hint in seconds, if any, and ``rate_limit`` the
+    token's :class:`hungerbridge.RateLimit`, if the server told it. With ``remaining`` above 0 in it, the limit of
+    the address was reached, not that of the token."""
 
-    def __init__(self, message: Optional[str] = None, *, retry_after: Any = None, **kwargs: Any):
+    def __init__(self, message: Optional[str] = None, *, retry_after: Any = None, rate_limit: Any = None, **kwargs: Any):
         if message is None:
             message = "HungerBridge 429 rate_limited"
             if retry_after is not None:
@@ -54,6 +56,7 @@ class HungerBridgeRateLimit(HungerBridgeError):
         kwargs.setdefault("code", "rate_limited")
         super().__init__(message, **kwargs)
         self.retry_after = retry_after
+        self.rate_limit = rate_limit
 
 
 class HungerBridgeAuthError(HungerBridgeError):
@@ -68,9 +71,12 @@ class HungerBridgeForbidden(HungerBridgeError):
     * ``ip_not_allowed``: ``security.yaml`` does not allow the client's address;
     * ``ip_not_allowed_for_token``: the token's policy does not allow it;
     * ``command_not_allowed``: the policy's ``allowed-commands`` does not list the command;
-    * ``permission_not_held``, ``expiry_too_late``: ``createToken()`` asked for more than the token has itself;
-    * ``too_many_tokens``: 100 tokens created by it, or by the token it comes from, are in use;
-    * ``token_not_active``: ``rotateToken()`` for a revoked or expired token."""
+    * ``permission_not_held``, ``expiry_too_late``, ``rate_limit_too_high``: ``createToken()`` or ``updateToken()``
+      asked for more than the token can give;
+    * ``too_many_tokens``: as many tokens as the policy allows (100 unless it says otherwise), created by it or by
+      the token it comes from, are in use;
+    * ``request_id_used``: ``createToken()`` with the ``request_id`` of another request, or of a token that was changed since;
+    * ``token_not_active``: ``rotateToken()`` or ``updateToken()`` for a revoked or expired token."""
 
 
 class HungerBridgeNotFound(HungerBridgeError):

@@ -8,34 +8,16 @@ Permissions: server.stream, players.list, world.tps, world.mspt
 import asyncio
 
 import bridge
+from hungerbridge import AsyncBridgeClient
 
 
-async def follow(client, handle, history=None):
-    """Await handle(event) for every console event, until cancelled or the stream fails."""
-    loop = asyncio.get_running_loop()
-    items = asyncio.Queue()
-
-    def push(item):    # runs on the stream's thread
-        loop.call_soon_threadsafe(items.put_nowait, item)
-
-    stream = client.openStream(on_event=push, on_close=push)
-    stream.connect(history)
-    try:
-        while True:
-            item = await items.get()
-            if isinstance(item, Exception):
-                raise item
-            await handle(item)
-    finally:
-        await asyncio.to_thread(stream.disconnect)
+async def follow(client, history=None):
+    async for event in client.streamLogs(history):
+        print(f"console | {event.line}")
 
 
 async def status(client):
-    tps, mspt, players = await asyncio.gather(
-        asyncio.to_thread(client.getTPS, "1m"),
-        asyncio.to_thread(client.getMSPT),
-        asyncio.to_thread(client.getPlayerCount),
-    )
+    tps, mspt, players = await asyncio.gather(client.getTPS("1m"), client.getMSPT(), client.getPlayerCount())
     return f"TPS {tps}, MSPT {mspt}, {players} online"
 
 
@@ -45,17 +27,13 @@ async def poll(client, interval):
         await asyncio.sleep(interval)
 
 
-async def show(event):
-    print(f"console | {event.line}")
-
-
 async def main(client, interval=10):
-    await asyncio.gather(follow(client, show, history=10), poll(client, interval))
+    async with client:
+        await asyncio.gather(follow(client, history=10), poll(client, interval))
 
 
 if __name__ == "__main__":
-    with bridge.connect() as client:
-        try:
-            asyncio.run(main(client))
-        except KeyboardInterrupt:
-            pass
+    try:
+        asyncio.run(main(AsyncBridgeClient.wrap(bridge.connect())))
+    except KeyboardInterrupt:
+        pass

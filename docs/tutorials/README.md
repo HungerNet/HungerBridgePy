@@ -33,7 +33,7 @@ Programs that run for weeks have to survive restarts, network problems and bad d
 | --- | --- | --- | --- |
 | 06 | [Watchdog](bots/06-watchdog.md) | an alarm for outages and lag | which errors to retry and which not |
 | 07 | [Error relay](bots/07-error-relay.md) | a background relay to a webhook | `openStream()`, callbacks, queues |
-| 08 | [Going async](bots/08-going-async.md) | an asyncio dashboard | worker threads, streams in an event loop |
+| 08 | [Going async](bots/08-going-async.md) | an asyncio dashboard | `AsyncBridgeClient`, streams in an event loop |
 | 09 | [Updating HungerBridge](bots/09-updating-hungerbridge.md) | an installer that checks what it downloads | `findRelease()`, checksums |
 | 10 | [Capstone: community bot](bots/10-community-bot.md) | a bot that answers chat commands | everything together |
 

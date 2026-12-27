@@ -9,6 +9,7 @@ try:
 except PackageNotFoundError:  # running from a checkout
     __version__ = "0.0.0"
 
+from .aio import AsyncBridgeClient  # noqa: E402
 from .auth import Credentials, MintedToken  # noqa: E402
 from .client import BridgeClient, redeemPickup  # noqa: E402
 from .exceptions import (  # noqa: E402
@@ -24,9 +25,12 @@ from .exceptions import (  # noqa: E402
 from .protocol import BRIDGE_MAJOR, PROTOCOL_VERSION  # noqa: E402
 from .releases import BridgeRelease, findRelease  # noqa: E402
 from .stream import EventStream, GameEvent, LogEvent, Stream  # noqa: E402
+from .transport import RateLimit  # noqa: E402
 
 __all__ = [
     "BridgeClient",
+    "AsyncBridgeClient",
+    "RateLimit",
     "Credentials",
     "MintedToken",
     "redeemPickup",

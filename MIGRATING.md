@@ -94,3 +94,8 @@ findRelease(minecraft_version="1.21.11", loader="purpur")
 `hungerbridge.bridge`, `HungerBridge` (alias), `units.convert` / `convert_time`
 (`convertBytes` remains), all snake_case function names (now camelCase: `stringToSign`,
 `buildAuthHeaders`, `canonicalJson`, `normalizePath`, `parseSse`, ...).
+
+# Migrating from a 2.0 preview (2-dev, 2-alpha.1)
+
+Nothing that worked stops working. `getTokenInfo()` has two more keys (`usage` and `created_tokens`), and `MintedToken` has
+`previous_secret_until`. `pip install hungerbridge` installs 2.0.0 now, so a requirement such as `hungerbridge>=2a1` can become `hungerbridge>=2`.

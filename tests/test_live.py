@@ -16,6 +16,7 @@ Folia, Fabric and NeoForge servers.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import os
 import re
@@ -28,6 +29,7 @@ import requests
 
 from hungerbridge import (
     PROTOCOL_VERSION,
+    AsyncBridgeClient,
     BridgeClient,
     HungerBridgeAuthError,
     HungerBridgeError,
@@ -104,6 +106,17 @@ def token_endpoints(client, spec):
         client.listTokens()
     except HungerBridgeNotFound:
         pytest.skip("the server has no /auth/tokens: it is older than 5-beta.1")
+
+
+@pytest.fixture(scope="module")
+def many_tokens(token_endpoints, client, spec):
+    """For what HungerBridge 5-beta.2 added. With HB_OPENAPI it has to be there if that describes it."""
+    if spec is not None:
+        if "/players/hidden" not in spec.document["paths"]:
+            pytest.skip("HB_OPENAPI has no /players/hidden: it is older than 5-beta.2")
+        return
+    if client.getTokenInfo()["usage"] is None:
+        pytest.skip("the server tells no usage: it is older than 5-beta.2")
 
 
 class Collector:
@@ -197,6 +210,102 @@ def test_a_token_manages_itself_and_those_it_created(client):
         client.removeToken(own)
     with pytest.raises(HungerBridgeAuthError):
         manager.isOk()
+
+
+def use(client, token, **options):
+    return BridgeClient(client.base, token_id=token.token_id, token_secret=token.token_secret, **{"max_retries": 5, "retry_backoff": 0.5, **options})
+
+
+@pytest.mark.usefixtures("many_tokens")
+def test_the_rate_limit_and_the_usage_are_known(client):
+    client.isOk()
+    left = client.rate_limit
+    assert left.limit == client.getTokenInfo()["rate_limit"]["burst"] and 0 <= left.remaining < left.limit and left.reset >= 1
+    info = client.getTokenInfo()
+    assert abs(info["usage"]["last_used"] - time.time()) < 120 and info["usage"]["requests"] > 1
+    assert info["created_tokens"]["max"] >= 1
+
+
+@pytest.mark.usefixtures("many_tokens")
+def test_created_tokens_can_be_repeated_and_changed(client):
+    request_id = uuid.uuid4().hex
+    first = client.createToken(["server.ping", "world.tps"], 300, name="live test", request_id=request_id)
+    try:
+        assert client.createToken(["server.ping", "world.tps"], 300, name="live test", request_id=request_id) == first
+        with pytest.raises(HungerBridgeForbidden) as info:
+            client.createToken(["server.ping"], 300, request_id=request_id)
+        assert info.value.reason == "request_id_used"
+        reader = use(client, first)
+        assert reader.isOk()
+        changed = client.updateToken(first.token_id, permissions=["world.tps"], expires_in=timedelta(minutes=10), name="changed")
+        assert (changed["name"], changed["permissions"]) == ("changed", ["world.tps"]) and changed["expiry"] > first.expiry
+        assert [t["name"] for t in client.listTokens() if t["token_id"] == first.token_id] == ["changed"]
+        assert reader.getTPS() is not None
+        with pytest.raises(HungerBridgeForbidden):
+            reader.isOk()
+        if client.getTokenInfo()["created_tokens"]["rate_limit"] is None:
+            with pytest.raises(HungerBridgeForbidden) as info:
+                client.updateToken(first.token_id, rate_limit={"burst": 1, "rps": 1})
+            assert info.value.reason == "rate_limit_too_high"
+    finally:
+        client.removeToken(first.token_id)
+
+
+@pytest.mark.usefixtures("many_tokens")
+def test_a_rotation_with_an_overlap(client):
+    token = client.createToken(["server.ping", "tokens.create", "tokens.rotate"], 300)
+    try:
+        old, new = use(client, token), use(client, token)
+        child = old.createToken(["server.ping"])
+        rotated = new.rotateToken(overlap=timedelta(minutes=1))
+        assert abs(rotated.previous_secret_until - time.time() - 60) < 120
+        assert rotated.token_secret != token.token_secret and new.isOk() and old.isOk() and use(client, child).isOk()
+        assert new.rotateToken().previous_secret_until == 0 and new.isOk()
+        for ended in (old, use(client, child)):
+            with pytest.raises(HungerBridgeAuthError):
+                ended.isOk()
+    finally:
+        client.removeToken(token.token_id)
+
+
+@pytest.mark.usefixtures("many_tokens")
+def test_hidden_players_and_smaller_permissions(client, player):
+    name, player_uuid = player
+    public = client.createToken(["players.whitelist.read", "players.info.basic", "server.status.basic"], 300)
+    reader = use(client, public)
+    client.whitelistAdd(name, uuid=player_uuid)
+    try:
+        assert reader.getPlayerInfo(player_uuid)["whitelisted"] is True and reader.getStatus()["players"] is None
+        assert client.hidePlayer(name, uuid=player_uuid) is True and client.hidePlayer(player_uuid) is False
+        assert player_uuid in [p["uuid"] for p in client.getHiddenPlayers()]
+        with pytest.raises(HungerBridgePlayerNotFound):
+            reader.getPlayerInfo(player_uuid)
+        for who, seen in ((reader, False), (client, True)):
+            assert (player_uuid in [p["uuid"] for p in who.getWhitelist()["players"]]) is seen
+        assert client.showPlayer(player_uuid) is True and client.showPlayer(player_uuid) is False
+        assert reader.getPlayerInfo(player_uuid)["whitelisted"] is True
+        for action in (lambda: reader.whitelistRemove(player_uuid), reader.getHiddenPlayers, lambda: reader.showPlayer(player_uuid)):
+            with pytest.raises(HungerBridgeForbidden):
+                action()
+    finally:
+        undoneAlready(lambda: client.showPlayer(player_uuid))
+        client.whitelistRemove(player_uuid)
+        client.removeToken(public.token_id)
+
+
+def test_asyncio(client):
+    async def main():
+        async with AsyncBridgeClient.wrap(use(client, client.credentials)) as bridge:
+            ok, tps, players = await asyncio.gather(bridge.isOk(), bridge.getTPS(), bridge.getPlayerCount())
+            assert ok is True and isinstance(tps, (int, float)) and isinstance(players, int)
+            marker = f"hb-async-{uuid.uuid4().hex[:8]}"
+            await bridge.log(marker)
+            async for event in bridge.streamLogs(history=True, timeout=15):
+                if event.message == marker:
+                    return
+            pytest.fail("the event did not arrive")
+
+    asyncio.run(main())
 
 
 def test_ping_and_clock(client):

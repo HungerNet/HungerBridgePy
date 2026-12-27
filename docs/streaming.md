@@ -119,5 +119,11 @@ another thread if that happens.
 
 ## Async
 
-There is no native asyncio client. [Tutorial 08](tutorials/bots/08-going-async.md) connects a stream to
-an event loop in a few lines.
+`AsyncBridgeClient` has both streams for `async for`:
+
+```python
+async for event in client.streamLogs(history=20):
+    print(event.line)
+```
+
+Leaving the loop or cancelling the task disconnects. See [tutorial 08](tutorials/bots/08-going-async.md).

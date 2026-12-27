@@ -99,7 +99,7 @@ if __name__ == "__main__":
   permission out of the policy later, the new token loses it as well.
 - **It ends with yours.** After `/hb token revoke`, `rotate` or `remove` for your token, the ones it created stop working too. If
   your secret leaks, one command is enough. It also means that you need new ones after a planned rotation.
-- **Both share one rate limit**, so a busy program can slow yours down. Give a program that needs a lot its own token from the
+- **Both share one rate limit**, unless the policy has [`created-tokens`](../../tokens-and-permissions.md#many-tokens), so a busy program can slow yours down. Give a program that needs a lot its own token from the
   console.
 - To stop only one of them, use `/hb token revoke <id>` with the id that the script prints, or do it from a program as in the
   next tutorial. `/hb token list` shows which token created it, and its name: the script uses the name of the file.

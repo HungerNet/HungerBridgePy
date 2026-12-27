@@ -1,10 +1,19 @@
 run: true
-version: '2-alpha.1'
+version: '2.0.0'
 description: |
-  First alpha of 2.0. New, with HungerBridge 5-beta.1 or newer:
+  The first stable release: `pip install hungerbridge` gives you HungerBridgePy 2, for HungerBridge 5.x.
 
-  - `createToken()` creates a token for another program, which can never do more than yours
-  - `listTokens()`, `rotateToken()`, `revokeToken()` and `removeToken()` manage your token and those that it created
-  - Two new tutorials: tokens for other programs, and managing tokens
+  New since 2-alpha.1:
 
-  Everything else works with the same HungerBridge versions as 2-dev.7
+  - `AsyncBridgeClient`: the same methods for asyncio, and `async for` over the console and the game events
+  - `BridgeClient.fromEnv()` reads the address and token from `HB_URL`, `HB_TOKEN_ID` and `HB_TOKEN_SECRET`
+  - `cache_seconds=` uses the answers to reads again for a short time
+
+  With HungerBridge 5-beta.2 or newer:
+
+  - `client.rate_limit` says how many requests are left
+  - `updateToken()`, `rotateToken(overlap=...)`, and `createToken()` with a rate limit and a `request_id` for safe retries
+  - `getHiddenPlayers()`, `hidePlayer()` and `showPlayer()`
+  - `getTokenInfo()` and `listTokens()` tell how much a token is used
+
+  Upgrading from 1.x: https://github.com/HungerNet/HungerBridgePy/blob/main/MIGRATING.md

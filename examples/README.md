@@ -25,7 +25,7 @@ scripts use it.
 | [05_bot_logging.py](05_bot_logging.py) | writing log lines and finding them again | log lines | 05 |
 | [06_watchdog.py](06_watchdog.py) | which errors to retry | no | 06 |
 | [07_error_relay.py](07_error_relay.py) | a background stream and a webhook | no | 07 |
-| [08_async_dashboard.py](08_async_dashboard.py) | asyncio | no | 08 |
+| [08_async_dashboard.py](08_async_dashboard.py) | asyncio with `AsyncBridgeClient` | no | 08 |
 | [09_update_bridge.py](09_update_bridge.py) | finding, checking and installing a release | **replaces the jar** | 09 |
 | [community_bot.py](community_bot.py) | a complete bot | chat messages, log lines | 10 |
 | [test_community_bot.py](test_community_bot.py) | testing a bot without a server | no | 11 |

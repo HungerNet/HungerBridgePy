@@ -49,6 +49,12 @@ client = BridgeClient("http://127.0.0.1:1913", token_id="my-bot", token_secret="
 print(client.isOk(), client.getServerMeta())
 ```
 
+In a program, better keep them out of the code. This reads the environment variables `HB_URL`, `HB_TOKEN_ID` and `HB_TOKEN_SECRET`:
+
+```python
+client = BridgeClient.fromEnv()
+```
+
 Creating a client sends nothing. A wrong address or token shows with the first request.
 
 `BridgeClient` options, all keyword arguments (`fromPickup()` takes them too, except the token):
@@ -62,6 +68,7 @@ Creating a client sends nothing. A wrong address or token shows with the first r
 | `min_interval` | `0.0` | Least time between two requests of this client, in seconds. |
 | `timeout` | `(5, 30)` | Seconds, or `(connect, read)`. |
 | `session` | a new one | Your own `requests.Session`, see [Errors and reliability](errors-and-reliability.md#proxies-and-certificates). |
+| `cache_seconds` | `0` | Use the answer to a read again for that long, see [Errors and reliability](errors-and-reliability.md#keep-answers-for-a-moment). |
 
 Close the connections when you are done, or use a `with` block:
 

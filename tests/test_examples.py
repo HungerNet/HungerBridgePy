@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from hungerbridge import BridgeClient, HungerBridgeAuthError
+from hungerbridge import AsyncBridgeClient, BridgeClient, HungerBridgeAuthError
 from hungerbridge.auth import sign, stringToSign
 
 from conftest import SECRET, sse_event, sse_ready
@@ -160,12 +160,12 @@ def test_async_dashboard(example, client, server, capsys):
     script = example("08_async_dashboard")
     stream(server, sse_event(1, "hello"))
     with pytest.raises(asyncio.TimeoutError):
-        asyncio.run(asyncio.wait_for(script.main(client, interval=0.2), 1))
+        asyncio.run(asyncio.wait_for(script.main(AsyncBridgeClient.wrap(client), interval=0.2), 1))
     out = capsys.readouterr().out
     assert "status  | TPS 14.0, MSPT 58.1, 2 online" in out and "hello" in out
     server.json_route("GET", "/server/stream", {"ok": False, "error": "forbidden"}, status=403)
     with pytest.raises(Exception, match="403"):
-        asyncio.run(asyncio.wait_for(script.follow(client, script.show), 5))
+        asyncio.run(asyncio.wait_for(script.follow(AsyncBridgeClient.wrap(client)), 5))
 
 
 def test_update_bridge(example, server, tmp_path, monkeypatch):

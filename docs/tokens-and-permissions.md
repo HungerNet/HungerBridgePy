@@ -27,15 +27,16 @@ in no error message (HungerBridge before 5-alpha.7 still needs it in the URL).
 Keep the secret out of your code and your repository. Environment variables or a file that only
 you can read are fine:
 
-```python
-import os
-
-client = BridgeClient(
-    os.environ["HB_URL"],
-    token_id=os.environ["HB_TOKEN_ID"],
-    token_secret=os.environ["HB_TOKEN_SECRET"],
-)
+```bash
+export HB_URL=http://127.0.0.1:1913 HB_TOKEN_ID=my-bot HB_TOKEN_SECRET=<64 hex characters>
 ```
+
+```python
+client = BridgeClient.fromEnv()           # with the options of the constructor: fromEnv(max_retries=5)
+lobby = BridgeClient.fromEnv("LOBBY_")    # LOBBY_URL, LOBBY_TOKEN_ID and LOBBY_TOKEN_SECRET
+```
+
+A missing variable is a `ValueError` that names it.
 
 [Tutorial 01](tutorials/basics/01-first-script.md) stores the token in a file.
 
@@ -46,11 +47,11 @@ On the server console:
 | Command | Effect |
 | --- | --- |
 | `/hb token list` | every token with its policy and expiry |
-| `/hb token rotate <id>` | a new secret, as a new pickup URL. The old secret stops working |
+| `/hb token rotate <id> [overlapSeconds]` | a new secret, as a new pickup URL. The old secret stops working, at once or after the overlap |
 | `/hb token revoke <id>` | the token stops working, open streams end |
 | `/hb token remove <id>` | deletes the token |
 
-`rotate` and `revoke` also revoke the tokens that this one [created](#create-tokens-from-your-program), and `remove` deletes them.
+`rotate` and `revoke` also revoke the tokens that this one [created](#create-tokens-from-your-program) (not a `rotate` with an overlap), and `remove` deletes them.
 
 Give every program its own token. You can then revoke one without breaking the others, and
 HungerBridge's audit log shows which program did what.
@@ -60,11 +61,14 @@ HungerBridge's audit log shows which program did what.
 ```python
 client.getTokenInfo()
 # {'token_id': 'my-bot', 'policy_id': 'default', 'permissions': ['server.ping', ...], 'expiry': 0,
-#  'allowed_ips': None, 'rate_limit': {'burst': 10, 'rps': 5}, 'allowed_commands': None}
+#  'allowed_ips': None, 'rate_limit': {'burst': 10, 'rps': 5}, 'allowed_commands': None,
+#  'usage': {'last_used': 1798380300, 'requests': 42, 'limited': 0}, 'created_tokens': None}
 ```
 
-`expiry` is a unix timestamp in seconds, `0` means never. The last three are the policy's limits (HungerBridge 5-alpha.10
-and newer), `None` means no limit. This call needs no permission.
+`expiry` is a unix timestamp in seconds, `0` means never. The next three are the token's limits (HungerBridge 5-alpha.10
+and newer), `None` means no limit. `usage` counts its requests, and those that were over the rate limit (`limited`). `created_tokens` is for tokens with
+`tokens.create`: how many they can create (`max`), and the rate limit that each of these can have. Both need HungerBridge 5-beta.2. This call
+needs no permission.
 
 ## Create tokens from your program
 
@@ -86,19 +90,52 @@ A new token can never do more than the one that created it:
 - It gets only permissions that yours has. For a wildcard yours needs the same wildcard, or `*`.
 - It has the same policy, so `allowed-ips` and `allowed-commands` apply to it, and it loses what you take out of the policy later.
 - It can't expire after yours. Without `expires_in` it lasts a day, or as long as yours if that is less. `0` means never.
-- It shares your token's rate limit.
-- It stops working when yours is revoked, rotated or removed.
+- It shares your token's rate limit, unless the policy [says otherwise](#many-tokens).
+- It stops working when yours is revoked, removed or rotated without an overlap.
 
-At most 100 of them can be in use for one token from the console, including those that they create themselves. Give
+At most 100 of them can be in use for one token from the console, including those that they create themselves, unless the policy says otherwise. Give
 `tokens.create` only to programs that need it. [Tutorial 13](tutorials/internals/13-tokens-for-other-programs.md) builds a script around it.
+
+If the connection breaks, you can't know whether there is a token now. Give the call a `request_id`, a new one per token, and repeat it as it was: for a
+day you get the same token, not another one (HungerBridge 5-beta.2 and newer).
+
+```python
+request_id = uuid.uuid4().hex
+for attempt in range(3):
+    try:
+        token = client.createToken(["players.list"], timedelta(days=30), request_id=request_id)
+        break
+    except HungerBridgeConnectionError:
+        time.sleep(2)
+```
+
+### Many tokens
+
+For a program that gives tokens to many people, the policy can set other limits for the tokens it creates (HungerBridge 5-beta.2 and newer):
+
+```yaml
+  - id: issuer
+    permissions: ["tokens.create", "tokens.list", "tokens.rotate", "tokens.revoke", "players.list"]
+    allowed-ips: [203.0.113.8]                 # only the program itself can create tokens
+    created-tokens:
+      max: 500                                 # up to 5000
+      rate-limit: {burst: 20, rps: 5}          # for each of them, instead of a shared one
+      allowed-ips: [0.0.0.0/0, "::/0"]         # they work from anywhere
+```
+
+```python
+client.createToken(["players.list"], rate_limit={"burst": 4, "rps": 1})    # a lower limit than the policy's
+```
 
 ### Manage them
 
 ```python
 client.listTokens()
 # [{'token_id': '3f9d...', 'name': 'dashboard', 'created_by': 'my-bot', 'created_at': 1798380300, 'expiry': 1798383900,
-#   'status': 'active', 'permissions': ['players.list', 'world.tps']}]
+#   'status': 'active', 'permissions': ['players.list', 'world.tps'], 'rate_limit': {'burst': 10, 'rps': 5},
+#   'usage': {'last_used': 1798380999, 'requests': 42, 'limited': 0}}]
 
+client.updateToken(token.token_id, permissions=["players.list"], expires_in=timedelta(days=7))   # the secret stays
 new = client.rotateToken(token.token_id)    # a new secret, with the same permissions and expiry
 client.revokeToken(token.token_id)          # ends the token
 client.removeToken(token.token_id)          # ends and deletes it
@@ -107,8 +144,11 @@ client.rotateToken()                        # a new secret for the client's own 
 store(client.credentials)                   # ... which you have to save at once
 ```
 
-This works for the client's own token and for those that go back to it. Any other id raises `HungerBridgeNotFound`, also with `"*"`;
-use `/hb token` on the console for them. A lost answer to `rotateToken()` for your own token means that nobody has the new secret, and
+`rotateToken()` ends the old secret at once, and the tokens created with it. For a planned change, let it work a little longer: `rotateToken(overlap=600)`.
+Both secrets work for 10 minutes then, and the created tokens stay. `updateToken()` and `overlap=` need HungerBridge 5-beta.2.
+
+This works for the client's own token (but `updateToken()` doesn't) and for those that go back to it. Any other id raises `HungerBridgeNotFound`, also with `"*"`;
+use `/hb token` on the console for them. A lost answer to `rotateToken()` for your own token, without an overlap, means that nobody has the new secret, and
 only the console helps. [Tutorial 14](tutorials/internals/14-managing-tokens.md) builds a tool with these methods.
 
 ## Policies
@@ -155,13 +195,13 @@ A policy can also limit its tokens (HungerBridge 5-alpha.10 and newer):
 | Permission | Methods |
 | --- | --- |
 | none | `getTokenInfo()`, `redeemPickup()`, `BridgeClient.fromPickup()` |
-| `tokens.create` | `createToken()` |
+| `tokens.create` | `createToken()`, `updateToken()` |
 | `tokens.list` | `listTokens()` |
 | `tokens.rotate` | `rotateToken()` |
 | `tokens.revoke` | `revokeToken()`, `removeToken()` |
 | `server.ping` | `isOk()`, `getServerTime()`, `getPing()` |
 | `server.meta` | `getServerMeta()`, `getPlatform()`, `getMinecraftVersion()`, `getBridgeVersion()` |
-| `server.status` | `getStatus()` |
+| `server.status.basic` or `server.status` | `getStatus()`; without the players' names for the former |
 | `server.run` | `runCommand()`, `broadcast()` |
 | `server.stop` | `stopServer()` |
 | `server.log` | `log()` |
@@ -169,11 +209,14 @@ A policy can also limit its tokens (HungerBridge 5-alpha.10 and newer):
 | `events.read` | `streamEvents()`, `openEventStream()` |
 | `events.chat`, `events.audit` | the events `player_chat`; `command_executed` and `player_action` |
 | `players.list` | `getPlayers()`, `getPlayerCount()`, `getMaxPlayers()`, `getPlayerStats()` |
-| `players.info` | `getPlayerInfo()` |
+| `players.info.basic` or `players.info` | `getPlayerInfo()`; without the place for the former |
 | `players.message` | `messagePlayer()` |
 | `players.kick` | `kickPlayer()` |
 | `players.ban` | `banPlayer()`, `pardonPlayer()` |
-| `players.whitelist` | `getWhitelist()`, `whitelistAdd()`, `whitelistRemove()`, `setWhitelist()` |
+| `players.whitelist.read` or `players.whitelist` | `getWhitelist()` |
+| `players.hidden` | `getHiddenPlayers()`, and to see hidden players |
+| `players.hide` | `hidePlayer()`, `showPlayer()` |
+| `players.whitelist` | `whitelistAdd()`, `whitelistRemove()`, `setWhitelist()` |
 | `world.tps` | `getTPS()`, `getTPSStats()` |
 | `world.mspt` | `getMSPT()` |
 | `world.time` | `getWorldTime()`, `getWorldTimeInfo()` |
@@ -187,4 +230,4 @@ A policy can also limit its tokens (HungerBridge 5-alpha.10 and newer):
 | `system.threads` | `getThreadStats()` |
 | `system.network` | `getNetworkStats()` |
 
-A missing permission raises `HungerBridgeForbidden`.
+A missing permission raises `HungerBridgeForbidden`. The nodes `.basic` and `.read`, and those for hidden players, need HungerBridge 5-beta.2.

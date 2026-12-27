@@ -62,6 +62,9 @@ If the program or the connection breaks in between, nobody has the new secret. T
 console and redeem the new pickup. Also remember that the tokens which yours created end with the old secret, so create them
 again afterwards.
 
+With HungerBridge 5-beta.2 or newer, `client.rotateToken(overlap=600)` avoids both: the old secret works for another 10 minutes, and the tokens that
+yours created stay. Leave the overlap out if somebody else may have the old secret.
+
 ## Complete program
 
 ```python
@@ -119,8 +122,9 @@ if __name__ == "__main__":
 
 - The server never shows a secret twice. `listTokens()` has none, so a lost one can only be replaced.
 - A rotated token keeps its id, its permissions and its expiry. Rotating doesn't make a token last longer.
-- `status` is `active`, `revoked` or `expired`. Ended tokens stay in the list until the room for 100 tokens is needed, or until
+- `status` is `active`, `revoked` or `expired`. Ended tokens stay in the list until the room is needed, or until
   you remove them.
+- To change what a token may do or how long it lasts, without a new secret, there is `updateToken()`.
 - To renew the token of another program regularly, rotate it into the file that the program reads, and let the program read the file
   again when it gets a `HungerBridgeAuthError`.
 - The server's audit log has every one of these requests: who sent it (`token_id=`) and which token it was about (`target=`).

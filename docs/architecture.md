@@ -15,9 +15,11 @@ Nothing about panels belongs here, and CalagoAPI contains no protocol code. The 
 ## Modules
 
 ```
+aio.py     AsyncBridgeClient                  the same for asyncio: runs BridgeClient in threads
 client.py  BridgeClient, redeemPickup()       what users call; turns answers into plain Python values
 ├── transport.py   Transport                  one signed request: throttle, retry 429, check protocol, map errors
 │   ├── auth.py        Credentials, signing
+│   ├── cache.py       AnswerCache             keeps answers to reads (cache_seconds)
 │   └── canonical.py   canonical JSON, query and path: the exact bytes that are signed
 └── stream.py      Stream, EventStream        Server-Sent Events, reconnect, resume
 releases.py    findRelease(), BridgeRelease    Modrinth, independent of the rest
@@ -69,7 +71,7 @@ both repositories share. [Tutorial 12](tutorials/internals/12-raw-protocol.md) b
 - `PERMANENT_ERRORS` end the loop, everything else is retried with a growing, slightly random delay.
 - `disconnect()` closes the socket from outside, because the worker is blocked in a read most of the time.
 
-`BridgeClient.streamLogs()` is a `Stream` whose callbacks fill a queue. When the queue is full, the oldest events are dropped.
+`streamLogs()` is a `Stream` whose callbacks fill a queue. When the queue is full, the oldest events are dropped.
 
 ## Compatibility
 
@@ -79,7 +81,7 @@ when the protocol changes. `findRelease()` offers only that major version.
 ## Adding an endpoint
 
 1. Add it to HungerBridge, including ENDPOINTS.md.
-2. Add a method with a docstring to `client.py`, and a test to `tests/test_client.py`.
+2. Add a method with a docstring to `client.py`, the same one to `aio.py`, and a test to `tests/test_client.py`.
 3. Add it to `tests/test_live.py`, which checks it against the real server.
 4. Document it: the matching guide in `docs/`, the
    [permission table](tokens-and-permissions.md#which-method-needs-what) and the table in the
@@ -99,6 +101,7 @@ These run offline, against a small HTTP server in `tests/conftest.py`:
 | `test_canonical.py`, `test_auth.py` | signing, with the shared test vectors |
 | `test_transport.py`, `test_client.py` | requests, retries, errors, every method |
 | `test_stream.py`, `test_stream_logs.py`, `test_stream_events.py` | parsing, reconnects, resuming, `streamLogs()`, `streamEvents()` |
+| `test_aio.py`, `test_cache.py` | asyncio (also that no method is missing), `cache_seconds`, `rate_limit` |
 | `test_releases.py` | Modrinth, with a fake API |
 | `test_examples.py` | every script in `examples/`, and that each tutorial shows the same code as its example |
 

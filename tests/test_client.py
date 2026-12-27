@@ -100,7 +100,68 @@ def test_meta_world_and_system(client, fake_server):
     assert client.getThreadStats() == {"current": 1, "peak": 2, "daemon": 3}
     assert client.getUptime() == 1234
     assert client.getTokenInfo() == {"token_id": "tok", "policy_id": "admin", "permissions": ["*"], "expiry": 0,
-                                     "allowed_ips": ["10.0.0.0/8"], "rate_limit": {"burst": 5, "rps": 2}, "allowed_commands": None}
+                                     "allowed_ips": ["10.0.0.0/8"], "rate_limit": {"burst": 5, "rps": 2}, "allowed_commands": None,
+                                     "usage": None, "created_tokens": None}, "an older server: the fields are there, without values"
+
+
+def test_from_env(fake_server, monkeypatch):
+    for name in ("HB_URL", "HB_TOKEN_ID", "HB_TOKEN_SECRET"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("HB_TOKEN_ID", " ")
+    with pytest.raises(ValueError, match="variables HB_URL, HB_TOKEN_ID, HB_TOKEN_SECRET$"):
+        BridgeClient.fromEnv()
+    monkeypatch.setenv("HB_URL", fake_server.url)
+    monkeypatch.setenv("HB_TOKEN_ID", "tok")
+    with pytest.raises(ValueError, match="variable HB_TOKEN_SECRET$"):
+        BridgeClient.fromEnv()
+    monkeypatch.setenv("HB_TOKEN_SECRET", SECRET + "\n")
+    client = BridgeClient.fromEnv(max_retries=7)
+    assert (client.base, client.credentials) == (fake_server.url, Credentials("tok", SECRET))
+    assert client.transport.max_retries == 7
+    monkeypatch.setenv("LOBBY_URL", "http://lobby")
+    monkeypatch.setenv("LOBBY_TOKEN_ID", "other")
+    monkeypatch.setenv("LOBBY_TOKEN_SECRET", SECRET)
+    assert BridgeClient.fromEnv("LOBBY_").credentials.token_id == "other"
+
+
+def test_limits_and_changes_of_created_tokens(client, fake_server):
+    answer = {"ok": True, "token_id": "new", "token_secret": SECRET, "permissions": [], "expiry": 0}
+    listed = {"token_id": "new", "name": "x"}
+    fake_server.json_route("POST", "/auth/tokens", answer)
+    fake_server.json_route("POST", "/auth/tokens/update", {"ok": True, "token": listed})
+    fake_server.json_route("POST", "/auth/tokens/rotate", {**answer, "also_ended": 0, "previous_secret_until": 1700000600})
+    client.createToken(["world.*"], rate_limit={"burst": 4, "rps": 2}, request_id="abcdefgh")
+    assert client.updateToken("new", permissions=("a",), expires_in=timedelta(hours=1), name="x", rate_limit={"burst": 1, "rps": 1}) == listed
+    client.updateToken("new", expires_in=0)
+    client.updateToken("new", permissions=[])
+    assert client.rotateToken("new", overlap=timedelta(minutes=10)).previous_secret_until == 1700000600
+    client.rotateToken("new", overlap=0)
+    assert [r.json() for r in fake_server.requests] == [
+        {"permissions": ["world.*"], "rate_limit": {"burst": 4, "rps": 2}, "request_id": "abcdefgh"},
+        {"token_id": "new", "permissions": ["a"], "expiry_seconds": 3600, "name": "x", "rate_limit": {"burst": 1, "rps": 1}},
+        {"token_id": "new", "expiry_seconds": 0}, {"token_id": "new", "permissions": []},
+        {"token_id": "new", "overlap_seconds": 600}, {"token_id": "new", "overlap_seconds": 0}]
+    for wrong in (lambda: client.updateToken("new"), lambda: client.rotateToken(overlap=timedelta(0)),
+                  lambda: client.createToken(["a"], timedelta(0))):
+        with pytest.raises(ValueError):
+            wrong()
+    with pytest.raises(TypeError):
+        client.updateToken("new", permissions="world.*")
+    assert len(fake_server.requests) == 6
+
+
+def test_hidden_players(client, fake_server):
+    steve = {"name": "Steve", "uuid": "u"}
+    fake_server.json_route("GET", "/players/hidden", {"ok": True, "players": [steve]})
+    fake_server.json_route("POST", "/players/hidden", {"ok": True, "changed": True, "player": steve})
+    assert client.getHiddenPlayers() == [steve]
+    assert client.hidePlayer("Steve", uuid="u") is True and client.showPlayer("Steve") is True
+    assert [r.json() for r in fake_server.requests[1:]] == [{"player": "Steve", "uuid": "u", "hidden": True}, {"player": "Steve", "hidden": False}]
+
+
+def test_status_without_names(client, fake_server):
+    fake_server.json_route("GET", "/server/status", {"ok": True, "tps": 20.0, "players_online": 3, "players": None, "heap_used_bytes": 1024 * 1024})
+    assert client.getStatus() == {"tps": 20.0, "players_online": 3, "players": None, "heap_used": 1.0}
 
 
 def test_create_token(client, fake_server):

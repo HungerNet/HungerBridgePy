@@ -61,17 +61,31 @@ client.whitelistAdd("Alex", uuid="ec561538-f3fd-461d-aff5-086b22154bce")
 
 Paper keeps only the UUID of such a player on its whitelist: `name` is `None` there, and `whitelistRemove()` needs the UUID.
 
+## Hidden players
+
+```python
+client.hidePlayer("Steve")       # True, or False if Steve was hidden already
+client.getHiddenPlayers()        # [{'name': 'Steve', 'uuid': '...'}]
+client.showPlayer("Steve")
+```
+
+A hidden player is named only to tokens with the permission `players.hidden` (which `"*"` includes). For all others, the lists leave
+them out, `getPlayerInfo()` raises `HungerBridgePlayerNotFound`, and the events about them don't arrive. They still count
+in the number of players, and the console and the output of commands still name them. This needs HungerBridge 5-beta.2 or newer.
+
 ## Reference
 
 | Method | Returns | Permission |
 | --- | --- | --- |
-| `getPlayerInfo(player)` | a dict, see above | `players.info` |
+| `getPlayerInfo(player)` | a dict, see above | `players.info`, or `players.info.basic` without `world`, `x`, `y`, `z` |
 | `messagePlayer(player, message)` | `None` | `players.message` |
 | `kickPlayer(player, reason=None)` | the player, `name` and `uuid` | `players.kick` |
 | `banPlayer(player, reason=None, duration=None, *, uuid=None)` | `changed`, `player`, `expires` (epoch seconds, 0 = never) | `players.ban` |
 | `pardonPlayer(player)` | `True` if there was a ban | `players.ban` |
-| `getWhitelist()` | `enabled`, `players` | `players.whitelist` |
+| `getWhitelist()` | `enabled`, `players` | `players.whitelist.read` or `players.whitelist` |
 | `whitelistAdd(player, *, uuid=None)`, `whitelistRemove(player)`, `setWhitelist(enabled)` | `True` if it changed something | `players.whitelist` |
+| `getHiddenPlayers()` | a list, each with `name` and `uuid` | `players.hidden` |
+| `hidePlayer(player, *, uuid=None)`, `showPlayer(player)` | `True` if it changed something | `players.hide` |
 
 `message` and `reason` are plain text of at most 256 characters, so text from other people can't run commands in them. But
 the server writes the reason of a kick to its console: a newline in it can add a line there that looks like others.

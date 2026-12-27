@@ -14,7 +14,8 @@ client.getStatus()
 ```
 
 One request, so prefer it if you poll. Memory is in MiB; `getStatus("gib")` changes the unit. It needs the permission
-`server.status` and HungerBridge 5-alpha.10 or newer.
+`server.status` and HungerBridge 5-alpha.10 or newer. With `server.status.basic`, `players` is `None` instead of the names. If
+you ask very often, see [`cache_seconds`](errors-and-reliability.md#keep-answers-for-a-moment).
 
 ## Players
 

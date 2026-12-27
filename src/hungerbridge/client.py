@@ -5,11 +5,12 @@ from __future__ import annotations
 import json
 import logging
 import math
+import os
 import threading
 import time
 from collections import deque
 from datetime import timedelta
-from typing import Any, Callable, Deque, Iterable, Iterator, List, Optional, Tuple, Union
+from typing import Any, Callable, Deque, Iterable, Iterator, List, Mapping, Optional, Tuple, Union
 from urllib.parse import parse_qs, urlparse
 
 import requests
@@ -17,7 +18,7 @@ import requests
 from .auth import Credentials, MintedToken
 from .exceptions import HungerBridgeConnectionError, HungerBridgeProtocolError
 from .stream import MAX_REPLAY_CHARS, REPLAY_EVENT_CHARS, EventStream, GameEvent, LogEvent, Stream
-from .transport import DEFAULT_TIMEOUT, Timeout, Transport, checkProtocol, errorFor, readCapped, withoutPassword
+from .transport import DEFAULT_TIMEOUT, RateLimit, Timeout, Transport, checkProtocol, errorFor, readCapped, withoutPassword
 from .units import convertBytes
 
 __all__ = ["BridgeClient", "redeemPickup"]
@@ -66,6 +67,28 @@ def _requestPickup(url: str, passkey: str, timeout: Timeout, **options: Any) -> 
     return response
 
 
+def _seconds(what: str, value: Union[int, timedelta]) -> int:
+    """Whole seconds. A ``timedelta`` is rounded up: half a second as 0 would mean something else, such as never."""
+    if isinstance(value, timedelta):
+        if value <= timedelta(0):
+            raise ValueError(f"{what} must be positive" + ("; use 0 for a token that never expires" if what == "expires_in" else ""))
+        return math.ceil(value.total_seconds())
+    return value
+
+
+def _nodes(permissions: Iterable[str]) -> List[str]:
+    if isinstance(permissions, str):
+        raise TypeError("permissions must be a list of permission nodes, not one string")
+    return list(permissions)
+
+
+def _tokenFields(expires_in: Union[int, timedelta, None], name: Optional[str], rate_limit: Optional[Mapping[str, int]]) -> dict:
+    """What createToken() and updateToken() have in common, without what was not given."""
+    fields = {"expiry_seconds": None if expires_in is None else _seconds("expires_in", expires_in), "name": name,
+              "rate_limit": None if rate_limit is None else dict(rate_limit)}
+    return {key: value for key, value in fields.items() if value is not None}
+
+
 class BridgeClient:
     """Client for one HungerBridge server.
 
@@ -78,6 +101,9 @@ class BridgeClient:
         min_interval: Seconds between requests (client-side throttle), 0 = off.
         timeout: Seconds, or ``(connect, read)``.
         session: A ``requests.Session`` to use.
+        cache_seconds: Seconds that the answer to a read (``get...()``) is used again for the same one, 0 = off. The
+            client forgets all answers when it changes something. :meth:`isOk`, :meth:`getPing`, :meth:`getServerTime` and
+            what is about tokens always ask the server.
 
     Example::
 
@@ -96,13 +122,15 @@ class BridgeClient:
         min_interval: float = 0.0,
         timeout: Timeout = DEFAULT_TIMEOUT,
         session: Optional[requests.Session] = None,
+        cache_seconds: float = 0.0,
     ):
         if not isinstance(url, str) or not url.startswith(("http://", "https://")):
             raise ValueError(f"url must start with http:// or https://, got {withoutPassword(str(url))!r}")
         self.base = url.rstrip("/")
         self.credentials = Credentials(token_id=token_id, token_secret=token_secret)
         self.transport = Transport(self.base, self.credentials, max_retries=max_retries, retry_backoff=retry_backoff,
-                                   min_interval=min_interval, timeout=timeout, session=session)
+                                   min_interval=min_interval, timeout=timeout, session=session,
+                                   cache_seconds=cache_seconds)
 
     def __repr__(self) -> str:
         return f"<BridgeClient {withoutPassword(self.base)} token={self.credentials.token_id!r}>"
@@ -114,6 +142,28 @@ class BridgeClient:
         parsed = urlparse(pickup_url)
         return cls(f"{parsed.scheme}://{parsed.netloc}", token_id=credentials.token_id,
                    token_secret=credentials.token_secret, **options)
+
+    @classmethod
+    def fromEnv(cls, prefix: str = "HB_", **options: Any) -> "BridgeClient":
+        """A client from the environment variables ``HB_URL``, ``HB_TOKEN_ID`` and ``HB_TOKEN_SECRET``
+        (``options``: see the constructor). With several servers, tell them apart by ``prefix``.
+
+        Raises:
+            ValueError: one of them is missing or empty, or has a value that can't be right.
+        """
+        names = [prefix + name for name in ("URL", "TOKEN_ID", "TOKEN_SECRET")]
+        url, token_id, token_secret = (os.environ.get(name, "").strip() for name in names)
+        missing = [name for name, value in zip(names, (url, token_id, token_secret)) if not value]
+        if missing:
+            raise ValueError(f"Set the environment variable{'s' if len(missing) > 1 else ''} {', '.join(missing)}")
+        return cls(url, token_id=token_id, token_secret=token_secret, **options)
+
+    @property
+    def rate_limit(self) -> Optional[RateLimit]:
+        """How much of the token's rate limit was left at the last answer: ``limit``, ``remaining`` and ``reset``
+        (seconds). Reading it sends nothing. ``None`` before the first request, or if the server doesn't tell
+        (HungerBridge before 5-beta.2, or a token without a limit)."""
+        return self.transport.rate_limit
 
     def close(self) -> None:
         """Close the HTTP session (streams have their own connections)."""
@@ -143,14 +193,20 @@ class BridgeClient:
 
     def getTokenInfo(self) -> dict:
         """``token_id``, ``policy_id``, effective ``permissions``, ``expiry`` (unix seconds, 0 = never)
-        and the limits of the policy: ``allowed_ips`` and ``allowed_commands`` (``None`` = no
-        limit) and ``rate_limit`` (``burst`` and ``rps``)."""
+        and the token's limits: ``allowed_ips`` and ``allowed_commands`` (``None`` = no
+        limit) and ``rate_limit`` (``burst`` and ``rps``).
+
+        ``usage`` has the ``last_used`` time (unix seconds) and the number of ``requests`` and of those over the limit
+        (``limited``). With the permission ``tokens.create``, ``created_tokens`` tells how many this token can create and
+        with which limit. Both are ``None`` before HungerBridge 5-beta.2."""
         resp = self._get("auth/check")
         return {key: resp.get(key) for key in
-                ("token_id", "policy_id", "permissions", "expiry", "allowed_ips", "rate_limit", "allowed_commands")}
+                ("token_id", "policy_id", "permissions", "expiry", "allowed_ips", "rate_limit", "allowed_commands",
+                 "usage", "created_tokens")}
 
     def createToken(self, permissions: Iterable[str], expires_in: Union[int, timedelta, None] = None, *,
-                    name: Optional[str] = None) -> MintedToken:
+                    name: Optional[str] = None, rate_limit: Optional[Mapping[str, int]] = None,
+                    request_id: Optional[str] = None) -> MintedToken:
         """Create a token for another program, which can never do more than this one.
 
         ``permissions`` are nodes that this token has, such as ``["players.list", "world.*"]``.
@@ -158,53 +214,79 @@ class BridgeClient:
         or as long as this one if that is less. ``name`` says what it is for in :meth:`listTokens` and on the
         console (at most 64 letters, digits, ``_``, ``.``, ``-`` and spaces).
 
-        The new token has the limits of this token's policy, shares its rate limit, and stops
-        working when this one is revoked, removed or gets a new secret. The server keeps no copy
-        of the secret, so store what this returns.
+        The new token has the limits of this token's policy, shares its rate limit unless the policy has
+        ``created-tokens``, and stops working when this one is revoked, removed or gets a new secret without an overlap.
+        The server keeps no copy of the secret that you could ask for later, so store what this returns.
+
+        ``rate_limit`` is a lower limit than the one in ``created-tokens``, such as ``{"burst": 10, "rps": 2}``. With a
+        ``request_id`` of your own (8 to 64 letters, digits, ``_`` and ``-``, for example ``uuid.uuid4().hex``) you can
+        repeat the same call after a :class:`HungerBridgeConnectionError`: for a day, it returns the same
+        token instead of another one. Both need HungerBridge 5-beta.2.
 
         Raises:
-            HungerBridgeForbidden: this token lacks ``tokens.create``, or ``reason`` is
-                ``permission_not_held``, ``expiry_too_late`` or ``too_many_tokens``.
+            HungerBridgeForbidden: this token lacks ``tokens.create``, or ``reason`` is ``permission_not_held``,
+                ``expiry_too_late``, ``rate_limit_too_high``, ``too_many_tokens`` or ``request_id_used``.
 
         Example::
 
             token = client.createToken(["players.list"], timedelta(hours=1))
             reader = BridgeClient(client.base, token_id=token.token_id, token_secret=token.token_secret)
         """
-        if isinstance(permissions, str):
-            raise TypeError("permissions must be a list of permission nodes, not one string")
-        if isinstance(expires_in, timedelta):
-            if expires_in <= timedelta(0):
-                raise ValueError("expires_in must be positive; use 0 for a token that never expires")
-            expires_in = math.ceil(expires_in.total_seconds())  # rounded down, half a second would mean never
-        payload: dict = {"permissions": list(permissions)}
-        if expires_in is not None:
-            payload["expiry_seconds"] = expires_in
-        if name is not None:
-            payload["name"] = name
+        payload: dict = {"permissions": _nodes(permissions)}
+        if request_id is not None:
+            payload["request_id"] = request_id
+        payload.update(_tokenFields(expires_in, name, rate_limit))
         return self._minted(self._post("auth/tokens", payload))
 
     def listTokens(self) -> List[dict]:
         """The tokens that this one created, and those that they did, oldest first: ``token_id``, ``name``
         (or ``None``), ``created_by``, ``created_at`` and ``expiry`` (unix seconds, 0 = never), ``status``
-        (``active``, ``revoked`` or ``expired``) and effective ``permissions``. Never their secrets."""
+        (``active``, ``revoked`` or ``expired``), effective ``permissions``, and since HungerBridge 5-beta.2 ``rate_limit``
+        and ``usage`` (see :meth:`getTokenInfo`). Never their secrets."""
         return list(self._get("auth/tokens")["tokens"])
 
-    def rotateToken(self, token_id: Optional[str] = None) -> MintedToken:
+    def updateToken(self, token_id: str, *, permissions: Optional[Iterable[str]] = None,
+                    expires_in: Union[int, timedelta, None] = None, name: Optional[str] = None,
+                    rate_limit: Optional[Mapping[str, int]] = None) -> dict:
+        """Change a token from :meth:`listTokens`, under the rules of :meth:`createToken`, and return it as it is
+        in that list. What you leave out stays, and so does the secret. ``expires_in`` counts from now. A token
+        can't change itself. Needs HungerBridge 5-beta.2 and ``tokens.create``.
+
+        Raises:
+            HungerBridgeNotFound: this token did not create one with that id.
+            HungerBridgeForbidden: see :meth:`createToken`, or ``reason`` is ``token_not_active``.
+        """
+        payload: dict = {"token_id": token_id}
+        if permissions is not None:
+            payload["permissions"] = _nodes(permissions)
+        payload.update(_tokenFields(expires_in, name, rate_limit))
+        if len(payload) == 1:
+            raise ValueError("say what to change: permissions, expires_in, name or rate_limit")
+        return self._post("auth/tokens/update", payload)["token"]
+
+    def rotateToken(self, token_id: Optional[str] = None, *, overlap: Union[int, timedelta, None] = None) -> MintedToken:
         """Give this token, or one from :meth:`listTokens`, a new secret. The old one stops working at once,
         and so do the tokens that it created. Permissions and expiry stay.
 
+        With ``overlap`` (seconds or a ``timedelta``, at most a week) the old secret works for that much longer, and
+        the tokens that it created stay. Use it for a planned change, and leave it out if the secret has leaked. Needs
+        HungerBridge 5-beta.2.
+
         **Store what this returns**: the server shows the secret only once. When a client rotates its own token
         (the default), it uses the new secret from then on, also in its streams. If the answer gets lost on the
-        way (:class:`HungerBridgeConnectionError`), only ``/hb token rotate`` on the server console helps. Don't
-        use the client in other threads meanwhile, or their requests can fail.
+        way (:class:`HungerBridgeConnectionError`), the old secret still works during the overlap, so you can rotate again;
+        without one, only ``/hb token rotate`` on the server console helps, and you shouldn't use the client in
+        other threads meanwhile, or their requests can fail.
 
         Raises:
             HungerBridgeNotFound: this token did not create one with that id.
             HungerBridgeForbidden: it lacks ``tokens.rotate``, or ``reason`` is ``token_not_active``.
         """
         own = self.credentials.token_id
-        token = self._minted(self._post("auth/tokens/rotate", {"token_id": own if token_id is None else token_id}))
+        payload: dict = {"token_id": own if token_id is None else token_id}
+        if overlap is not None:
+            payload["overlap_seconds"] = _seconds("overlap", overlap)
+        token = self._minted(self._post("auth/tokens/rotate", payload))
         if token.token_id == own:
             self.credentials = self.transport.credentials = token
         return token
@@ -222,7 +304,8 @@ class BridgeClient:
     def _minted(resp: dict) -> MintedToken:
         try:
             return MintedToken(token_id=resp["token_id"], token_secret=resp["token_secret"],
-                               permissions=tuple(resp["permissions"]), expiry=resp["expiry"])
+                               permissions=tuple(resp["permissions"]), expiry=resp["expiry"],
+                               previous_secret_until=resp.get("previous_secret_until") or 0)
         except (KeyError, TypeError, ValueError):
             # Not chained: the original could show the response, which has a secret in it.
             raise HungerBridgeProtocolError("The response did not contain a valid token") from None
@@ -238,7 +321,8 @@ class BridgeClient:
         """What a dashboard shows, in one request: ``tps``, ``tps_1m``, ``tps_5m``, ``tps_15m``,
         ``mspt``, ``players_online``, ``players_max``, ``players`` (names, capped),
         ``heap_used``, ``heap_committed``, ``heap_max`` and ``process_used`` (in ``unit``, see
-        :meth:`getMemoryStats`) and ``uptime_ms``. Unavailable values are -1."""
+        :meth:`getMemoryStats`) and ``uptime_ms``. Unavailable values are -1. ``players`` is ``None`` for a
+        token that has only ``server.status.basic``."""
         resp = self._get("server/status")
         suffix = "_bytes"
         return {key[:-len(suffix)] if key.endswith(suffix) else key: convertBytes(value, unit) if key.endswith(suffix) else value
@@ -277,7 +361,8 @@ class BridgeClient:
     def getPlayerInfo(self, player: str) -> dict:
         """``name``, ``uuid``, ``online``, ``op``, ``whitelisted`` and ``ban`` (``None``, or ``reason``,
         ``source``, ``created``, ``expires``), and while the player is online (else ``None``)
-        ``gamemode``, ``world``, ``x``, ``y``, ``z``, ``health``, ``food``, ``level``, ``ping_ms``."""
+        ``gamemode``, ``world``, ``x``, ``y``, ``z``, ``health``, ``food``, ``level``, ``ping_ms``. A token that has
+        only ``players.info.basic`` never gets the place (``world``, ``x``, ``y``, ``z``)."""
         return {k: v for k, v in self._get("players/info", player=player).items() if k != "ok"}
 
     def kickPlayer(self, player: str, reason: Optional[str] = None) -> dict:
@@ -323,6 +408,20 @@ class BridgeClient:
     def setWhitelist(self, enabled: bool) -> bool:
         """Turn the whitelist on or off; false if it was so already."""
         return self._player("whitelist", action="on" if enabled else "off")["changed"]
+
+    def getHiddenPlayers(self) -> List[dict]:
+        """The players whom the API names only to tokens with ``players.hidden``, each with ``name`` and ``uuid``.
+        Needs HungerBridge 5-beta.2, as do the next two."""
+        return list(self._get("players/hidden")["players"])
+
+    def hidePlayer(self, player: str, *, uuid: Optional[str] = None) -> bool:
+        """Hide a player from every token without ``players.hidden`` (``uuid``: see :meth:`banPlayer`); false if they
+        were hidden already. The console and the output of commands still name them."""
+        return self._player("hidden", player=player, uuid=uuid, hidden=True)["changed"]
+
+    def showPlayer(self, player: str) -> bool:
+        """Undo :meth:`hidePlayer`; false if they were not hidden."""
+        return self._player("hidden", player=player, hidden=False)["changed"]
 
     def messagePlayer(self, player: str, message: str) -> None:
         """Show ``message`` (plain text, at most 256 characters) to one online player."""
@@ -576,8 +675,9 @@ class _Backlog:
     #: Seconds between two warnings.
     WARN_EVERY = 60.0
 
-    def __init__(self) -> None:
+    def __init__(self, on_change: Optional[Callable[[], None]] = None) -> None:
         self.description = "stream"
+        self._on_change = on_change
         self.dropped = 0
         self._events: Deque[Tuple[Any, int]] = deque()
         self._chars = 0
@@ -601,6 +701,8 @@ class _Backlog:
             if warn:
                 self._reported, self._reported_at = dropped, now
             self._changed.notify()
+        if self._on_change is not None:
+            self._on_change()
         if warn:
             log.warning("HungerBridge %s: the program reads events more slowly than they arrive, %d of the oldest left out so far",
                         self.description, dropped)
@@ -610,6 +712,14 @@ class _Backlog:
             self._closed = True
             self._error = error
             self._changed.notify()
+        if self._on_change is not None:
+            self._on_change()
+
+    @property
+    def waiting(self) -> bool:
+        """True while :meth:`get` would have to wait."""
+        with self._changed:
+            return not self._events and not self._closed
 
     def get(self, timeout: Optional[float]) -> Any:
         """The next event. ``None`` when none arrives within ``timeout`` seconds or the stream has

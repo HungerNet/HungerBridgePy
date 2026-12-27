@@ -7,12 +7,14 @@ import math
 import re
 import threading
 import time
-from typing import Any, Callable, Dict, Optional, Tuple, Union
+from dataclasses import dataclass
+from typing import Any, Mapping, Callable, Dict, Optional, Tuple, Union
 from urllib.parse import quote, urlencode, urljoin, urlsplit
 
 import requests
 
 from .auth import Credentials, buildAuthHeaders
+from .cache import AnswerCache
 from .canonical import canonicalBody
 from .exceptions import (
     HungerBridgeAuthError,
@@ -26,7 +28,7 @@ from .exceptions import (
 )
 from .protocol import PROTOCOL_HEADER, PROTOCOL_VERSION
 
-__all__ = ["Transport", "DEFAULT_TIMEOUT", "Timeout", "errorFor", "readCapped", "parseRetryAfter", "queryString", "checkProtocol", "withoutPassword"]
+__all__ = ["Transport", "RateLimit", "DEFAULT_TIMEOUT", "Timeout", "errorFor", "readCapped", "parseRetryAfter", "queryString", "checkProtocol", "withoutPassword"]
 
 log = logging.getLogger("hungerbridge")
 
@@ -43,6 +45,9 @@ MAX_RETRY_AFTER = 60
 #: server, or a small compressed response that expands, could fill the memory.
 MAX_RESPONSE_BYTES = 8 * 1024 * 1024
 
+#: What is asked afresh even with ``cache_seconds``: the clock, and what the token may do and has used.
+_NEVER_CACHED = ("/ping", "/auth/")
+
 BASE_HEADERS = {"Content-Type": "application/json", "Accept": "application/json"}
 
 _STATUS_ERRORS = {
@@ -51,6 +56,26 @@ _STATUS_ERRORS = {
     404: HungerBridgeNotFound,
     429: HungerBridgeRateLimit,
 }
+
+
+@dataclass(frozen=True)
+class RateLimit:
+    """How much of a token's rate limit was left at the last answer (HungerBridge 5-beta.2 and newer)."""
+
+    #: Requests that can be sent at once when nothing was used.
+    limit: int
+    #: Requests that can still be sent right now.
+    remaining: int
+    #: Seconds until ``remaining`` is ``limit`` again, if nothing is sent.
+    reset: int
+
+    @classmethod
+    def fromHeaders(cls, headers: Mapping[str, str]) -> Optional["RateLimit"]:
+        """``None`` if the answer doesn't tell: an older server, a token without a limit, or an unsigned request."""
+        try:
+            return cls(*(int(headers[f"X-RateLimit-{name}"]) for name in ("Limit", "Remaining", "Reset")))
+        except (KeyError, ValueError):
+            return None
 
 
 def queryString(params: Optional[Dict[str, str]]) -> str:
@@ -102,7 +127,8 @@ def errorFor(response: requests.Response) -> HungerBridgeError:
         cls = HungerBridgePlayerNotFound
     kwargs = dict(status=response.status_code, code=code, reason=reason, body=data or None)
     if cls is HungerBridgeRateLimit:
-        return HungerBridgeRateLimit(message, retry_after=parseRetryAfter(response.headers.get("Retry-After")), **kwargs)
+        return HungerBridgeRateLimit(message, retry_after=parseRetryAfter(response.headers.get("Retry-After")),
+                                     rate_limit=RateLimit.fromHeaders(response.headers), **kwargs)
     return cls(message, **kwargs)
 
 
@@ -154,6 +180,7 @@ class Transport:
         timeout: Timeout = DEFAULT_TIMEOUT,
         max_response_bytes: int = MAX_RESPONSE_BYTES,
         session: Optional[requests.Session] = None,
+        cache_seconds: float = 0.0,
         sleep: Callable[[float], None] = time.sleep,
     ):
         if max_retries < 0:
@@ -168,6 +195,9 @@ class Transport:
         self.timeout = timeout
         self.max_response_bytes = int(max_response_bytes)
         self.session = session or requests.Session()
+        self.cache = AnswerCache(cache_seconds)
+        #: From the last answer that had one.
+        self.rate_limit: Optional[RateLimit] = None
         self._sleep = sleep
         self._last_request = 0.0
         self._throttle_lock = threading.Lock()
@@ -185,10 +215,16 @@ class Transport:
             self._last_request = time.monotonic()
 
     def get(self, path: str, params: Optional[Dict[str, str]] = None) -> Any:
-        return self.request("GET", path, params=params)
+        full_path = "/" + path.lstrip("/")
+        if full_path.startswith(_NEVER_CACHED):
+            return self.request("GET", full_path, params=params)
+        return self.cache.get((full_path, queryString(params)), lambda: self.request("GET", full_path, params=params))
 
     def post(self, path: str, payload: Any) -> Any:
-        return self.request("POST", path, payload)
+        try:
+            return self.request("POST", path, payload)
+        finally:
+            self.cache.clear()   # also after an error: a command that took too long can still have run
 
     def request(self, method: str, path: str, payload: Any = None, params: Optional[Dict[str, str]] = None) -> Any:
         """Send a signed request and return the decoded JSON body.
@@ -216,6 +252,7 @@ class Transport:
             except requests.exceptions.RequestException as exc:
                 raise HungerBridgeConnectionError(f"HungerBridge stopped sending a reply: {exc}") from exc
             checkProtocol(response)
+            self.rate_limit = RateLimit.fromHeaders(response.headers) or self.rate_limit
             if not response.ok:
                 error = errorFor(response)
                 retry_after = getattr(error, "retry_after", None)

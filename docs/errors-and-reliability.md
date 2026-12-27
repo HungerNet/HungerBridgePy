@@ -7,9 +7,9 @@ Everything that goes wrong with a server is a `HungerBridgeError`:
 | Exception | When | Try again? |
 | --- | --- | --- |
 | `HungerBridgeConnectionError` | the server (or Modrinth) can't be reached, or didn't answer in time | yes, later |
-| `HungerBridgeRateLimit` | 429, still too many requests after all retries. See `retry_after` (seconds) | yes, later |
+| `HungerBridgeRateLimit` | 429, still too many requests after all retries. See `retry_after` (seconds) and `rate_limit` | yes, later |
 | `HungerBridgeAuthError` | 401, see `reason` below | no |
-| `HungerBridgeForbidden` | 403, the policy lacks a permission, your address isn't allowed (`reason` `ip_not_allowed`, `ip_not_allowed_for_token`), the command isn't (`command_not_allowed`), or `createToken()` asked for too much (`permission_not_held`, `expiry_too_late`, `too_many_tokens`), or `rotateToken()` for an ended token (`token_not_active`) | no |
+| `HungerBridgeForbidden` | 403, the policy lacks a permission, your address isn't allowed (`reason` `ip_not_allowed`, `ip_not_allowed_for_token`), the command isn't (`command_not_allowed`), or `createToken()` asked for too much (`permission_not_held`, `expiry_too_late`, `rate_limit_too_high`, `too_many_tokens`) or reused a `request_id` (`request_id_used`), or `rotateToken()` for an ended token (`token_not_active`) | no |
 | `HungerBridgeNotFound` | 404, a used or expired pickup, no such release, or a token that yours did not create (`token_not_found`) | no |
 | `HungerBridgePlayerNotFound` | 404, a kind of `HungerBridgeNotFound`: the server doesn't know the player, or they are offline (`code`) | no |
 | `HungerBridgeProtocolError` | the server isn't HungerBridge 5.x, redirects to another address (`code` `redirect`), or sent something invalid or far too large (`response_too_large`, `event_too_large`, `replay_too_large`) | no |
@@ -59,7 +59,8 @@ it does anything, so repeating it is always safe. If the server asks to wait for
 error at once.
 
 A lost connection is **not** retried, because the library can't know whether your command ran. Repeat reads
-as you like; think first before you repeat `runCommand()`. After `rotateToken()` for your own token the new secret may be lost, see
+as you like; think first before you repeat `runCommand()`. `createToken()` is safe to repeat with a
+[`request_id`](tokens-and-permissions.md#create-tokens-from-your-program). After `rotateToken()` for your own token the new secret may be lost, see
 [tutorial 14](tutorials/internals/14-managing-tokens.md#step-4-your-own-secret). Log streams are the exception, they
 [reconnect by themselves](streaming.md#reconnects).
 
@@ -76,6 +77,31 @@ client = BridgeClient(url, token_id=..., token_secret=..., min_interval=0.2, max
 `min_interval=0.2` spaces the requests of this client so that they stay below the limit. Several clients
 with the same token share the token's limit but don't know about each other.
 
+`client.rate_limit` says how much was left at the last answer (HungerBridge 5-beta.2 and newer). Reading it sends nothing:
+
+```python
+client.getStatus()
+client.rate_limit          # RateLimit(limit=10, remaining=9, reset=1)
+```
+
+`limit` is how many requests can be sent at once, `remaining` how many are left right now, and in `reset` seconds it is the full number again.
+It is `None` before the first request, for older servers and for a token without a limit. It is about the token only: the
+limit of your address is separate.
+
+## Keep answers for a moment
+
+A web page or a bot often asks the same thing many times in a row. With `cache_seconds`, the client answers that by itself:
+
+```python
+client = BridgeClient(url, token_id=..., token_secret=..., cache_seconds=5)
+client.getStatus()    # asks the server
+client.getStatus()    # the same answer, for 5 seconds
+```
+
+It is off by default. Only reads (`get...()`) are kept, each with its arguments, and threads that ask at the same time share one
+request. When the client changes something, it forgets all of them. It can't know what others change, so
+an answer can be up to `cache_seconds` old. `isOk()`, `getPing()`, `getServerTime()`, `getTokenInfo()` and `listTokens()` always ask.
+
 ## Timeouts
 
 `timeout=(5, 30)`: 5 seconds to connect, 30 to wait for the answer. Keep the second number above 5, the time
@@ -84,7 +110,7 @@ the server gives a command. Log streams don't use this option; they notice a dea
 ## Threads
 
 One client can be used by several threads. Each stream has its own thread and its own connection. In
-asyncio, call the methods with `asyncio.to_thread()`, see [tutorial 08](tutorials/bots/08-going-async.md).
+asyncio, use `AsyncBridgeClient`, see [tutorial 08](tutorials/bots/08-going-async.md).
 
 ## Proxies and certificates
 

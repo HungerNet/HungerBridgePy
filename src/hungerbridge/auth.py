@@ -72,10 +72,12 @@ class Credentials:
 @dataclass(frozen=True)
 class MintedToken(Credentials):
     """The :class:`Credentials` that :meth:`BridgeClient.createToken` and :meth:`BridgeClient.rotateToken` return, with what they are good for:
-    ``permissions``, and ``expiry`` (unix seconds, 0 = never)."""
+    ``permissions``, and ``expiry`` (unix seconds, 0 = never). After a rotation with an overlap,
+    ``previous_secret_until`` tells how long the old secret works (unix seconds, else 0)."""
 
     permissions: Tuple[str, ...] = ()
     expiry: int = 0
+    previous_secret_until: int = 0
 
 
 def stringToSign(method: str, path: str, timestamp: str, nonce: str, body: str, query: Optional[str] = None) -> str:
